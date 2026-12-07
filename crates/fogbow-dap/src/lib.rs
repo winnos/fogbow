@@ -23,7 +23,7 @@ pub use connection::{Pending, RequestError};
 pub use event::{EndReason, OutputCategory, SessionEvent, SessionId};
 #[cfg(unix)]
 pub use launch::{AttachConfig, DEFAULT_ATTACH_PORT, LaunchConfig, LaunchTarget};
-pub use locate::{JS_DEBUG_ENV, JsDebug, LocateError, locate};
+pub use locate::{JS_DEBUG_ENV, JsDebug, LocateError, js_debug_env, locate};
 pub use protocol::completion_range;
 #[cfg(unix)]
 pub use session::{EvaluateContext, Session, SessionError, SessionShutdown};

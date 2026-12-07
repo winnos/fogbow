@@ -1,9 +1,22 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf, absolute};
 
 pub const JS_DEBUG_ENV: &str = "FOGBOW_JS_DEBUG";
+const LEGACY_JS_DEBUG_ENV: &str = "TEMPEST_JS_DEBUG";
 const SERVER: &str = "src/dapDebugServer.js";
+
+pub fn js_debug_env() -> Option<OsString> {
+    js_debug_env_with(|name| std::env::var_os(name))
+}
+
+fn js_debug_env_with(lookup: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    fogbow_project::legacy::env_or_legacy(lookup, JS_DEBUG_ENV, LEGACY_JS_DEBUG_ENV)
+}
+
+#[cfg(test)]
+#[path = "legacy_debug_env_tests.rs"]
+mod legacy_debug_env_tests;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct JsDebug {

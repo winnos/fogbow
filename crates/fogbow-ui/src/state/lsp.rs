@@ -689,6 +689,17 @@ pub struct Environment {
     pub python: Option<fogbow_lsp::python::Configuration>,
     pub ruff_bin: Option<PathBuf>,
 }
+const LOG_ENV: &str = "FOGBOW_LSP_LOG";
+const LEGACY_LOG_ENV: &str = "TEMPEST_LSP_LOG";
+
+fn log_path(lookup: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    fogbow_project::legacy::env_or_legacy(lookup, LOG_ENV, LEGACY_LOG_ENV).map(PathBuf::from)
+}
+
+#[cfg(test)]
+#[path = "legacy_lsp_env_tests.rs"]
+mod legacy_lsp_env_tests;
+
 impl Default for Environment {
     fn default() -> Self {
         Self {
@@ -697,7 +708,7 @@ impl Default for Environment {
             python: None,
             ruff_bin: None,
             path: std::env::var_os("PATH").unwrap_or_default(),
-            log: std::env::var_os("FOGBOW_LSP_LOG").map(PathBuf::from),
+            log: log_path(|name| std::env::var_os(name)),
             memory_mb: fogbow_lsp::lifecycle::memory_override()
                 .unwrap_or(super::server_memory::DEFAULT_MB),
         }

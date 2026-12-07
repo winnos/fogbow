@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -6,6 +7,16 @@ use std::{
 
 pub const CONFIG_DIR: &str = ".fogbow";
 const LEGACY_CONFIG_DIR: &str = ".tempest";
+
+/// Read the current environment variable first. Empty values count as unset.
+pub fn env_or_legacy<T: AsRef<OsStr>>(
+    lookup: impl Fn(&str) -> Option<T>,
+    current: &str,
+    legacy: &str,
+) -> Option<T> {
+    let nonempty = |name| lookup(name).filter(|value| !value.as_ref().is_empty());
+    nonempty(current).or_else(|| nonempty(legacy))
+}
 
 /// Select the file to read. The name can include the current config directory.
 pub fn config_file(root: &Path, name: &str) -> PathBuf {
@@ -56,4 +67,28 @@ fn config_name(name: &str) -> &Path {
 fn present(path: &Path) -> bool {
     // A broken link or unreadable entry must still take precedence.
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_or_legacy;
+
+    #[test]
+    fn legacy_env_is_used_only_when_the_current_value_is_unset_or_empty() {
+        let read = |current, legacy| {
+            env_or_legacy(
+                |key| match key {
+                    "NEW" => current,
+                    "OLD" => legacy,
+                    _ => None,
+                },
+                "NEW",
+                "OLD",
+            )
+        };
+        assert_eq!(read(Some("current"), Some("legacy")), Some("current"));
+        assert_eq!(read(None, Some("legacy")), Some("legacy"));
+        assert_eq!(read(Some(""), Some("legacy")), Some("legacy"));
+        assert_eq!(read(None, Some("")), None);
+    }
 }

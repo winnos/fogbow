@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 #[cfg(any(test, not(unix)))]
 use std::process::Stdio;
 use std::{
+    ffi::{OsStr, OsString},
     io,
     path::PathBuf,
     sync::{
@@ -127,13 +128,21 @@ impl Options {
         }
     }
 }
+const MEMORY_ENV: &str = "FOGBOW_TSSERVER_MAX_MEMORY_MB";
+const LEGACY_MEMORY_ENV: &str = "TEMPEST_TSSERVER_MAX_MEMORY_MB";
+
 pub fn memory_override() -> Option<u32> {
-    parse_memory_override(
-        std::env::var("FOGBOW_TSSERVER_MAX_MEMORY_MB")
-            .ok()
-            .as_deref(),
-    )
+    memory_override_with(|name| std::env::var_os(name))
 }
+
+fn memory_override_with(lookup: impl Fn(&str) -> Option<OsString>) -> Option<u32> {
+    let value = fogbow_project::legacy::env_or_legacy(lookup, MEMORY_ENV, LEGACY_MEMORY_ENV);
+    parse_memory_override(value.as_deref().and_then(OsStr::to_str))
+}
+
+#[cfg(test)]
+#[path = "legacy_memory_env_tests.rs"]
+mod legacy_memory_env_tests;
 
 fn parse_memory_override(value: Option<&str>) -> Option<u32> {
     value

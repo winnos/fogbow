@@ -9,6 +9,11 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 const START: &[u8] = b"\n__FOGBOW_PATH__";
 const END: &[u8] = b"__FOGBOW_PATH__\n";
+const LEGACY_RESOLVING_ENV: &str = "TEMPEST_RESOLVING_ENVIRONMENT";
+
+#[cfg(test)]
+#[path = "legacy_shell_env_tests.rs"]
+mod legacy_shell_env_tests;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Resolution {
@@ -28,7 +33,10 @@ fn path_command(shell: &Path, home: &Path) -> Spec {
         .map(OsString::from)
         .into(),
         cwd: home.to_owned(),
-        env: vec![("FOGBOW_RESOLVING_ENVIRONMENT".into(), "1".into())],
+        env: vec![
+            ("FOGBOW_RESOLVING_ENVIRONMENT".into(), "1".into()),
+            (LEGACY_RESOLVING_ENV.into(), "1".into()),
+        ],
         env_remove: vec![],
     }
 }

@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use fogbow_process::Spec;
 use fogbow_project::read_bounded;
 
 use crate::{
@@ -13,9 +14,25 @@ use crate::{
 pub(crate) const CONFIG_ENV: &str = "FOGBOW_KARMA_CONFIG";
 pub(crate) const GREP_ENV: &str = "FOGBOW_KARMA_GREP";
 pub(crate) const FILE_ENV: &str = "FOGBOW_KARMA_FILE";
-pub(crate) const COVERAGE_ENV: &str = "FOGBOW_KARMA_COVERAGE";
+const COVERAGE_ENV: &str = "FOGBOW_KARMA_COVERAGE";
+const LEGACY_COVERAGE_ENV: &str = "TEMPEST_KARMA_COVERAGE";
 pub(crate) const CONFIG_SOURCE: &str = include_str!("reporter/karma.conf.cjs");
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+
+pub(crate) fn configure_coverage(spec: &mut Spec, coverage: Option<&Path>) {
+    for key in [COVERAGE_ENV, LEGACY_COVERAGE_ENV] {
+        if let Some(directory) = coverage {
+            spec.env
+                .push((key.into(), directory.as_os_str().to_owned()));
+        } else {
+            spec.env_remove.push(key.into());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "legacy_karma_env_tests.rs"]
+mod legacy_karma_env_tests;
 
 pub(crate) fn config_path(package: &Path) -> Option<PathBuf> {
     [

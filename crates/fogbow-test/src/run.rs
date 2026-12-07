@@ -523,12 +523,7 @@ fn run_inner(
         } else {
             spec.env_remove.push(karma::GREP_ENV.into());
         }
-        if let Some(coverage) = &job.coverage {
-            spec.env
-                .push((karma::COVERAGE_ENV.into(), coverage.as_os_str().to_owned()));
-        } else {
-            spec.env_remove.push(karma::COVERAGE_ENV.into());
-        }
+        karma::configure_coverage(&mut spec, job.coverage.as_deref());
     }
     if preflight {
         prepare_playwright_preflight(

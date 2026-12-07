@@ -15,8 +15,8 @@ use std::{
 
 use fogbow_dap::{
     AttachConfig, BrowserConfig, BrowserKind, BrowserRequest, BrowserTarget, EndReason,
-    JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionError, SessionEvent,
-    SessionShutdown, discover, locate, protocol::EvaluateResult,
+    LaunchConfig, LaunchTarget, Pending, Session, SessionError, SessionEvent, SessionShutdown,
+    discover, js_debug_env, locate, protocol::EvaluateResult,
 };
 use fogbow_project::TrustStore;
 use fogbow_run::{
@@ -1074,7 +1074,7 @@ impl Host {
         if self.adapter_env.is_some() {
             return self.adapter_env.clone();
         }
-        std::env::var_os(JS_DEBUG_ENV)
+        js_debug_env()
     }
 
     pub(crate) fn browser_discovery(
