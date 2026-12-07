@@ -6,6 +6,7 @@ use gpui::{prelude::*, *};
 use tempest_agent::{event::AgentEvent, preset::AgentId};
 
 use crate::{
+    agent_chat_cards::Preview,
     foundation::Foundation,
     markdown_view,
     state::{
@@ -24,6 +25,8 @@ pub(crate) struct Conversation {
     documents: BTreeMap<usize, Document>,
     pending: BTreeSet<usize>,
     parse: Option<Task<()>>,
+    pub(crate) expanded: BTreeSet<usize>,
+    pub(crate) previews: BTreeMap<usize, Preview>,
 }
 
 impl Conversation {
@@ -40,6 +43,8 @@ impl Conversation {
             documents: BTreeMap::new(),
             pending: BTreeSet::new(),
             parse: None,
+            expanded: BTreeSet::new(),
+            previews: BTreeMap::new(),
         };
         for row in 0..conversation.session.items().len() {
             conversation.queue_parse(row);
@@ -83,6 +88,8 @@ impl Conversation {
         let dropped = self.session.dropped();
         if change.dropped > 0 {
             self.rows.splice(0..change.dropped, 0);
+            self.expanded.retain(|&row| row >= dropped);
+            self.previews.retain(|&row, _| row >= dropped);
             while self
                 .documents
                 .first_key_value()
@@ -234,7 +241,7 @@ impl Foundation {
                 list(
                     rows,
                     cx.processor(|view, row, _, cx| {
-                        view.agent_chat_row(row, cx.global::<ThemeAdapter>())
+                        view.agent_chat_row(row, cx.global::<ThemeAdapter>(), cx)
                     }),
                 )
                 .flex_1()
@@ -245,7 +252,7 @@ impl Foundation {
             .into_any_element()
     }
 
-    fn agent_chat_row(&self, index: usize, a: &ThemeAdapter) -> AnyElement {
+    fn agent_chat_row(&self, index: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         #[cfg(test)]
         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
         let conversation = &self.agent_chat.active.conversation;
@@ -295,9 +302,7 @@ impl Foundation {
                     row_view.child(text.clone())
                 }
             }
-            Content::Card { title, .. } => row_view
-                .text_color(color(a.theme.color.text_muted))
-                .child(title.clone()),
+            Content::Card { .. } => row_view.child(self.agent_chat_card(item, row, a, cx)),
             Content::Footer { kind } => {
                 use tempest_agent::{claude::wire::SIGN_IN_HINT, preset::AgentId};
                 let label = match kind {

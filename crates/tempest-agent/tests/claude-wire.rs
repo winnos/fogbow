@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use tempest_agent::{
     claude::wire::{self, Decoder, Message},
-    event::{AgentEvent, Decision, PromptPart, ToolKind, ToolStatus, TurnEnd},
+    event::{AgentEvent, Decision, PromptPart, ToolKind, ToolStatus, ToolSubject, TurnEnd},
     ndjson::{LineSplitter, Record},
 };
 
@@ -52,6 +52,7 @@ fn interleaved_tools_split_text_even_when_one_message_has_three_assistant_lines(
                 id: "toolu_fixture_01".into(),
                 kind: ToolKind::Read,
                 title: "Read".into(),
+                subject: Some(ToolSubject::Path("{ROOT}/src/lib.rs".into())),
                 detail: Some("{ROOT}/src/lib.rs".into()),
                 edit: None,
             },
@@ -67,6 +68,7 @@ fn interleaved_tools_split_text_even_when_one_message_has_three_assistant_lines(
                 id: "toolu_fixture_02".into(),
                 kind: ToolKind::Run,
                 title: "Bash".into(),
+                subject: Some(ToolSubject::Command("pwd".into())),
                 detail: Some("pwd".into()),
                 edit: None,
             },

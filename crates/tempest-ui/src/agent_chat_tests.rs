@@ -688,6 +688,7 @@ fn cards(count: usize) -> impl Iterator<Item = tempest_agent::event::AgentEvent>
         id: format!("card-{row}"),
         kind: ToolKind::Read,
         title: format!("Read src/file-{row}.rs"),
+        subject: None,
         detail: None,
         edit: None,
     })
@@ -1251,4 +1252,100 @@ fn releasing_the_workbench_starts_shutdown_without_polling_its_exit_future(
     drop(owner);
     visual.update(|window, _| window.remove_window());
     crate::run_tests::wait(cx, |_| !agent_alive(pid));
+}
+
+#[gpui::test]
+fn tool_cards_show_relative_paths_commands_status_and_read_only_edits(cx: &mut TestAppContext) {
+    use crate::agent_chat_cards::{Preview, heading};
+    use crate::state::agent_chat::transcript::{CardStatus, Content, Status};
+    use serde_json::json;
+    use std::fs;
+    use tempest_agent::event::ToolStatus;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let alias = tempfile::tempdir().unwrap();
+    let linked = alias.path().join("project");
+    std::os::unix::fs::symlink(project.path(), &linked).unwrap();
+    owner.update(&mut visual, |view, _| {
+        view.folder_trust = Some(FolderTrust::load(
+            linked.clone(),
+            project.path().join("support"),
+        ));
+        view.project_root = Some(linked.clone());
+    });
+    fs::create_dir(project.path().join("src")).unwrap();
+    fs::write(project.path().join("src/lib.rs"), "before\n").unwrap();
+    let mut scenario = composer_start("tools");
+    scenario.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[
+            {"type":"tool_use","id":"read-fixture","name":"Read","input":{"file_path":linked.join("src/lib.rs")}},
+            {"type":"tool_use","id":"run-fixture","name":"Bash","input":{"command":"pwd"}},
+            {"type":"tool_use","id":"edit-fixture","name":"Write","input":{"file_path":"{ROOT}/src/lib.rs","content":"after\n"}}
+        ]}}}),
+        json!({"wait_for_file":"{ROOT}/finish-tools"}),
+        json!({"write":{"path":"{ROOT}/src/lib.rs","text":"after\n"}}),
+        json!({"send":{"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"run-fixture","is_error":true,"content":"Fixture command failed"},
+            {"type":"tool_result","tool_use_id":"edit-fixture","content":"Written"}
+        ]}}}),
+        json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("tools");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat.active.conversation.session.items().len() == 4
+        })
+    });
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert_eq!(heading(&items[1]), "src/lib.rs");
+        assert_eq!(heading(&items[2]), "pwd");
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-pending-2").is_some());
+    assert!(visual.debug_bounds("agent-chat-card-detail-2").is_none());
+    click(&mut visual, "agent-chat-card-2");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-detail-2").is_some());
+    click(&mut visual, "agent-chat-card-2");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-detail-2").is_none());
+
+    fs::write(project.path().join("finish-tools"), "").unwrap();
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.active.conversation.session;
+            model.status == Status::Idle && model.items().len() == 5
+        })
+    });
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert!(matches!(
+            items[2].content,
+            Content::Card {
+                status: CardStatus::Tool(ToolStatus::Failed),
+                ..
+            }
+        ));
+        assert!(
+            matches!(&items[4].content, Content::Card { status: CardStatus::Applied, title, .. }
+            if title == "Applied without asking (allowed by the agent's own settings)")
+        );
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-failed-2").is_some());
+    click(&mut visual, "agent-chat-card-4");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            matches!(view.agent_chat.active.conversation.previews.get(&4),
+                Some(Preview::Ready(text)) if text.contains("-before") && text.contains("+after"))
+        })
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-diff-4").is_some());
+    reap_composer_agent(&owner, &mut visual);
 }

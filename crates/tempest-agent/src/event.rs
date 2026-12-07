@@ -17,6 +17,7 @@ pub enum AgentEvent {
         id: String,
         kind: ToolKind,
         title: String,
+        subject: Option<ToolSubject>,
         detail: Option<String>,
         edit: Option<ProposedEdit>,
     },
@@ -63,6 +64,12 @@ pub enum ToolKind {
     Edit,
     Run,
     Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolSubject {
+    Path(PathBuf),
+    Command(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

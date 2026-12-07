@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tempest_agent::{
-    event::{AgentEvent, Decision, ProposedEdit, ToolKind, ToolStatus, TurnEnd},
+    event::{AgentEvent, Decision, ProposedEdit, ToolKind, ToolStatus, ToolSubject, TurnEnd},
     preset::AgentId,
 };
 use tempest_diff::{LineKind, diff_lines};
@@ -89,6 +89,7 @@ pub enum Content {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub content: Content,
+    pub subject: Option<ToolSubject>,
     pub detail: Option<String>,
     pub edit: Option<ProposedEdit>,
     pub request_id: Option<String>,
@@ -98,6 +99,7 @@ impl Item {
     fn new(content: Content) -> Self {
         Self {
             content,
+            subject: None,
             detail: None,
             edit: None,
             request_id: None,
@@ -125,6 +127,15 @@ impl Item {
 
     pub fn saved_content(&self) -> Content {
         let mut content = self.content.clone();
+        if let Content::Card { title, .. } = &mut content
+            && let Some(ToolSubject::Path(path)) = &self.subject
+            && !path.as_os_str().is_empty()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            *title = path.display().to_string();
+        }
         if let Content::Card { diff, .. } = &mut content
             && let Some(edit) = &self.edit
             && !edit.path.as_os_str().is_empty()
@@ -294,16 +305,19 @@ impl Session {
                 id,
                 kind,
                 title,
+                subject,
                 detail,
                 edit,
             } => {
-                let row = self.push(Item::card(
+                let mut card = Item::card(
                     kind,
                     title,
                     CardStatus::Tool(ToolStatus::Pending),
                     detail,
                     edit,
-                ));
+                );
+                card.subject = subject;
+                let row = self.push(card);
                 self.tools.insert(id, row);
             }
             AgentEvent::ToolUpdate {
@@ -553,6 +567,7 @@ mod tests {
             id: "read".into(),
             kind: ToolKind::Read,
             title: "Read file".into(),
+            subject: None,
             detail: None,
             edit: None,
         }

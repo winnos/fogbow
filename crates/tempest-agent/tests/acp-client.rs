@@ -16,7 +16,7 @@ use tempest_agent::{
     confine,
     event::{
         AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
-        TurnEnd,
+        ToolSubject, TurnEnd,
     },
     preset::Protocol,
     session::{self, Config, Session},
@@ -721,6 +721,7 @@ fn tool_cards_replace_content_split_text_and_show_disk_edits_applied_without_ask
                 id: id.into(),
                 kind: ToolKind::Edit,
                 title: "Edit fixture".into(),
+                subject: Some(ToolSubject::Path("note.txt".into())),
                 detail: Some("note.txt".into()),
                 edit: Some(ProposedEdit {
                     path: "note.txt".into(),

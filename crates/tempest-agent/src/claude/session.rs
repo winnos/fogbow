@@ -23,7 +23,7 @@ use crate::{
     discovery::trusted_root,
     event::{
         AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
-        TurnEnd,
+        ToolSubject, TurnEnd,
     },
     ndjson::{LineSplitter, Record},
     process::{AgentProcess, SpawnError},
@@ -551,6 +551,16 @@ impl Turn {
 
     fn tool_call(&mut self, tool: ToolCall, root: &Path) -> AgentEvent {
         let mut event = tool.event();
+        if let AgentEvent::ToolCall {
+            subject, detail, ..
+        } = &mut event
+            && let Some(ToolSubject::Path(path)) = subject
+        {
+            let relative =
+                project_path(root, &root.join(path)).map(|path| relative_path(root, &path));
+            *detail = relative.as_ref().map(|path| path.display().to_string());
+            *subject = relative.map(ToolSubject::Path);
+        }
         if let AgentEvent::ToolCall {
             kind: ToolKind::Edit,
             detail,

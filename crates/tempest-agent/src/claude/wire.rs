@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::{
-    event::{AgentEvent, Decision, PromptPart, ToolKind, ToolStatus, TurnEnd},
+    event::{AgentEvent, Decision, PromptPart, ToolKind, ToolStatus, ToolSubject, TurnEnd},
     ndjson::MAX_LINE_BYTES,
 };
 
@@ -26,11 +26,19 @@ pub struct ToolCall {
 
 impl ToolCall {
     pub fn event(&self) -> AgentEvent {
+        let kind = tool_kind(&self.name);
+        let detail = tool_detail(&self.name, &self.input);
+        let subject = detail.as_ref().and_then(|detail| match kind {
+            ToolKind::Read | ToolKind::Edit => Some(ToolSubject::Path(detail.into())),
+            ToolKind::Run => Some(ToolSubject::Command(detail.clone())),
+            ToolKind::Other => None,
+        });
         AgentEvent::ToolCall {
             id: self.id.clone(),
-            kind: tool_kind(&self.name),
+            kind,
             title: self.name.clone(),
-            detail: tool_detail(&self.name, &self.input),
+            subject,
+            detail,
             edit: None,
         }
     }

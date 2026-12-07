@@ -512,6 +512,7 @@ mod tests {
             id: "read".into(),
             kind: ToolKind::Read,
             title: "Read".into(),
+            subject: None,
             detail: None,
             edit: None,
         });

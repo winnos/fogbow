@@ -159,6 +159,10 @@ pub(super) struct Tool {
 }
 
 impl Tool {
+    pub(super) fn command(&self) -> Option<&str> {
+        self.raw_input.as_ref()?.get("command")?.as_str()
+    }
+
     pub(super) fn path(&self) -> Option<&Path> {
         self.paths().next()
     }

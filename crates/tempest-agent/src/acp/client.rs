@@ -19,7 +19,10 @@ use tokio::{
 use crate::{
     claude::edit::file_text,
     discovery::trusted_root,
-    event::{AgentEvent, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus, TurnEnd},
+    event::{
+        AgentEvent, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus, ToolSubject,
+        TurnEnd,
+    },
     process::{AgentProcess, SpawnError},
     session::{Command, Config},
 };
@@ -561,10 +564,21 @@ impl Turn {
         }
         if first {
             self.text_break = true;
+            let subject = match state.kind {
+                ToolKind::Read | ToolKind::Edit => path
+                    .and_then(|path| confine(root, &root.join(path)).ok())
+                    .and_then(|path| path.strip_prefix(root).ok().map(Path::to_owned))
+                    .map(ToolSubject::Path),
+                ToolKind::Run => tool
+                    .command()
+                    .map(|command| ToolSubject::Command(command.into())),
+                ToolKind::Other => None,
+            };
             worker.emit(AgentEvent::ToolCall {
                 id: tool.tool_call_id.clone(),
                 kind: state.kind,
                 title: tool.title.unwrap_or_else(|| "Tool".into()),
+                subject,
                 detail: detail.clone(),
                 edit: proposed.clone().flatten(),
             });
