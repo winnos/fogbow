@@ -747,3 +747,5 @@ mod agent_chat;
 mod agent_chat_bridge;
 #[cfg(test)]
 mod agent_chat_tests;
+
+mod markdown_view;
