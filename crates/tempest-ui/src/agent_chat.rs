@@ -45,6 +45,21 @@ impl Panel {
     }
 }
 
+pub(crate) struct AgentStatus {
+    pub(crate) label: String,
+    pub(crate) working: usize,
+}
+
+impl AgentStatus {
+    pub(crate) fn tint(&self, a: &ThemeAdapter) -> Hsla {
+        color(if self.working > 0 {
+            a.theme.color.status_busy
+        } else {
+            a.theme.color.text_secondary
+        })
+    }
+}
+
 struct Discovery {
     input: DiscoveryInput,
     resolved: Option<Resolved>,
@@ -65,6 +80,31 @@ struct DiscoveryInput {
 }
 
 impl Foundation {
+    pub(crate) fn agent_chat_status(&self) -> Option<AgentStatus> {
+        let panel = &self.agent_chat;
+        let mut idle = None;
+        let mut busy = None;
+        let mut working = 0;
+        for chat in std::iter::once(&panel.active).chain(panel.sessions.parked.values()) {
+            if chat.started {
+                let model = &chat.conversation.session;
+                idle.get_or_insert(model.agent);
+                if model.status == Status::Working {
+                    busy.get_or_insert(model.agent);
+                    working += 1;
+                }
+            }
+        }
+        let agent = busy.or(idle)?;
+        let name = PRESETS.iter().find(|preset| preset.id == agent)?.name;
+        let label = match working {
+            0 => format!("{name} · idle"),
+            1 => format!("{name} · working"),
+            _ => format!("{working} agents working"),
+        };
+        Some(AgentStatus { label, working })
+    }
+
     pub(crate) fn agent_discovery_scope(&self) -> Option<(&Path, &Path, Option<&OsStr>)> {
         let root = self.project_root.as_deref()?;
         if self.server_trust() != Some(true)
@@ -356,7 +396,17 @@ impl Foundation {
             return;
         };
         let mut save = false;
+        let mut started = false;
+        let live = chat.session.is_some();
         chat.conversation.apply(events.into_iter().inspect(|event| {
+            started |= matches!(event, AgentEvent::SessionReady { .. })
+                || (live
+                    && matches!(
+                        event,
+                        AgentEvent::TextDelta(_)
+                            | AgentEvent::PermissionRequest { .. }
+                            | AgentEvent::WriteRequest { .. }
+                    ));
             save |= matches!(
                 event,
                 AgentEvent::SessionReady { .. }
@@ -367,6 +417,7 @@ impl Foundation {
                     | AgentEvent::AuthRequired
             );
         }));
+        chat.started |= started;
         let model = &mut chat.conversation.session;
         if model.status == Status::Exited && model.agent_session_id.is_some() && !model.can_load {
             model.status = Status::ReadOnly;

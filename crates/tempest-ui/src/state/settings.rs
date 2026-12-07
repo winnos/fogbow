@@ -228,6 +228,7 @@ settings_schema! {
     agents_custom_command: String, "agents.custom.command", String, String::new(), None, "Executable path or command for the custom ACP agent.";
     agents_custom_arguments: String, "agents.custom.arguments", String, String::new(), None, "Arguments for the custom ACP agent, with shell-style quoting.";
     agents_custom_mode: AgentMode, "agents.custom.permissionMode", AgentPermissionMode, AgentMode::Ask, None, "Choose ask or fullAccess. Ask mode cannot override the agent's own allow rules.";
+    status_bar_items_agent_chat: bool, "statusBar.items.agentChat", Boolean, true, None, "Show Agent Chat in the status bar after a session starts.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -647,6 +648,7 @@ mod tests {
             "agents.custom.command",
             "agents.custom.arguments",
             "agents.custom.permissionMode",
+            "statusBar.items.agentChat",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

@@ -125,6 +125,7 @@ use their defaults. For example:
 | `agents.custom.command` | `""` | Executable path or command for the custom ACP agent. |
 | `agents.custom.arguments` | `""` | Arguments for the custom ACP agent, with shell-style quoting. |
 | `agents.custom.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `statusBar.items.agentChat` | `true` | Show Agent Chat in the status bar after a session starts. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

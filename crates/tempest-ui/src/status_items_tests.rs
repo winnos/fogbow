@@ -15,7 +15,7 @@ use crate::{
         status_items::{Fit, Item, Slots, count_label, enabled, fit, keep_awake_tooltip},
         tooltip::Content,
     },
-    status_items::OVERFLOW,
+    status_items::{AGENT_CHAT, OVERFLOW},
     terminal::Environment,
     theme_adapter::{ThemeAdapter, length},
 };
@@ -41,7 +41,8 @@ fn items_follow_status_bar_order_and_visibility_settings() {
             Item::KeepAwake,
             Item::Terminals,
             Item::Ports,
-            Item::BackgroundTasks
+            Item::BackgroundTasks,
+            Item::AgentChat,
         ]
     );
     let settings = Settings {
@@ -49,7 +50,10 @@ fn items_follow_status_bar_order_and_visibility_settings() {
         status_bar_items_ports: false,
         ..Settings::default()
     };
-    assert_eq!(enabled(&settings), [Item::Terminals, Item::BackgroundTasks]);
+    assert_eq!(
+        enabled(&settings),
+        [Item::Terminals, Item::BackgroundTasks, Item::AgentChat]
+    );
     assert_eq!(count_label(99), "99");
     assert_eq!(count_label(100), "99+");
 }
@@ -108,26 +112,27 @@ fn status_items_reappear_after_widening_the_window(cx: &mut TestAppContext) {
 
 #[test]
 fn fitting_status_items_obeys_each_collapse_boundary() {
-    use Item::{BackgroundTasks, KeepAwake, Ports, Terminals};
+    use Item::{AgentChat, BackgroundTasks, KeepAwake, Ports, Terminals};
     let slots = Slots {
         icon: 24.,
         count: 44.,
     };
+    let without_agent = [KeepAwake, Terminals, Ports, BackgroundTasks];
     for (available, visible, hidden) in [
-        (156., Item::ALL.as_slice(), [].as_slice()),
+        (156., without_agent.as_slice(), [].as_slice()),
         (155.5, &[KeepAwake, Ports, BackgroundTasks], &[Terminals]),
         (136., &[KeepAwake, Ports, BackgroundTasks], &[Terminals]),
         (135.5, &[KeepAwake, Ports], &[Terminals, BackgroundTasks]),
         (92., &[KeepAwake, Ports], &[Terminals, BackgroundTasks]),
         (91.5, &[KeepAwake], &[Terminals, Ports, BackgroundTasks]),
         (48., &[KeepAwake], &[Terminals, Ports, BackgroundTasks]),
-        (47.5, &[], Item::ALL.as_slice()),
-        (24., &[], Item::ALL.as_slice()),
+        (47.5, &[], without_agent.as_slice()),
+        (24., &[], without_agent.as_slice()),
         (23.5, &[], &[]),
         (0., &[], &[]),
     ] {
         assert_eq!(
-            fit(available, &Item::ALL, slots),
+            fit(available, &without_agent, slots),
             Fit {
                 visible: visible.to_vec(),
                 hidden: hidden.to_vec()
@@ -135,6 +140,16 @@ fn fitting_status_items_obeys_each_collapse_boundary() {
             "{available} pixels",
         );
     }
+    assert_eq!(fit(200., &Item::ALL, slots).visible, Item::ALL);
+    assert_eq!(fit(199.5, &Item::ALL, slots).hidden, [Terminals]);
+    assert_eq!(
+        fit(68., &Item::ALL, slots),
+        Fit {
+            visible: vec![AgentChat],
+            hidden: without_agent.to_vec(),
+        }
+    );
+    assert_eq!(fit(67.5, &Item::ALL, slots).hidden, Item::ALL);
     assert_eq!(fit(24., &[Ports], slots).hidden, [Ports]);
     assert_eq!(fit(24., &[KeepAwake], slots).visible, [KeepAwake]);
     assert!(fit(100., &[], slots).hidden.is_empty());
@@ -146,6 +161,7 @@ fn set_items_visible(work: &mut Workbench, visible: bool) {
         view.settings.status_bar_items_terminals = visible;
         view.settings.status_bar_items_ports = visible;
         view.settings.status_bar_items_background_tasks = visible;
+        view.settings.status_bar_items_agent_chat = visible;
         cx.notify();
     });
     work.settle();
@@ -441,6 +457,7 @@ fn the_status_bar_checkbox_menu_persists_visibility_and_opens_from_old_segments(
             ("Terminals", true),
             ("Ports", true),
             ("Background Tasks", true),
+            ("Agent Chat", true),
         ]));
     });
     work.click("menu-row-0-2");
@@ -658,6 +675,7 @@ fn hiding_every_item_survives_a_reload_and_the_status_bar_menu_restores_one(
         "menu-row-0-1",
         "menu-row-0-2",
         "menu-row-0-3",
+        "menu-row-0-4",
     ] {
         right_click(&mut work, "statusbar");
         work.click(row);
@@ -713,4 +731,116 @@ fn opening_quick_open_closes_the_status_popover(cx: &mut TestAppContext) {
 
     work.keys("escape");
     work.read(|view, _| assert!(view.popup.is_none()));
+}
+
+#[gpui::test]
+fn agent_chat_status_tracks_hidden_turns_and_opens_the_dock(cx: &mut TestAppContext) {
+    use tempest_agent::event::{AgentEvent, ToolKind, TurnEnd};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.update(|view, _, _| view.config_directory = Some(config.path().into()));
+    resize(&mut work, 1440.);
+    assert!(work.bounds(AGENT_CHAT).is_none());
+
+    let first = work.update(|view, window, cx| {
+        view.apply_agent_chat_events(
+            [AgentEvent::SessionReady {
+                session_id: "sess-fixture-0001".into(),
+                can_load: true,
+            }],
+            window,
+            cx,
+        );
+        view.agent_chat.active.id.clone()
+    });
+    work.visual
+        .update(|window, app| window.simulate_next_frame(app));
+    work.settle();
+    assert!(work.bounds(AGENT_CHAT).is_some());
+    work.read(|view, cx| {
+        let status = view.agent_chat_status().unwrap();
+        let a = cx.global::<ThemeAdapter>();
+        assert_eq!(status.label, "Claude Code · idle");
+        assert_eq!(
+            status.tint(a),
+            crate::theme_adapter::color(a.theme.color.text_secondary)
+        );
+        assert!(!view.dock.showing(ToolWindowId::AgentChat));
+    });
+
+    work.update(|view, window, cx| {
+        let chat = &mut view.agent_chat.active;
+        assert!(chat.conversation.begin_turn("Prompt".into(), Vec::new()));
+        view.apply_agent_chat_events(
+            [AgentEvent::PermissionRequest {
+                request_id: "approval-fixture".into(),
+                tool: ToolKind::Run,
+                title: "Run".into(),
+                detail: None,
+                edit: None,
+            }],
+            window,
+            cx,
+        );
+    });
+    work.settle();
+    work.read(|view, cx| {
+        let status = view.agent_chat_status().unwrap();
+        let a = cx.global::<ThemeAdapter>();
+        assert_eq!(status.label, "Claude Code · working");
+        assert_eq!(
+            status.tint(a),
+            crate::theme_adapter::color(a.theme.color.status_busy)
+        );
+    });
+
+    work.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    work.update(|view, window, cx| {
+        let panel = &mut view.agent_chat;
+        let old = std::mem::replace(
+            &mut panel.active,
+            crate::agent_chat_sessions::Chat::new(tempest_agent::preset::AgentId::Gemini),
+        );
+        panel.sessions.parked.insert(old.id.clone(), old);
+        assert!(
+            panel
+                .active
+                .conversation
+                .begin_turn("Second".into(), Vec::new())
+        );
+        view.apply_agent_chat_events(
+            [AgentEvent::SessionReady {
+                session_id: "sess-fixture-0002".into(),
+                can_load: false,
+            }],
+            window,
+            cx,
+        );
+    });
+    work.read(|view, _| assert_eq!(view.agent_chat_status().unwrap().label, "2 agents working"));
+    work.update(|view, window, cx| {
+        let done = AgentEvent::TurnEnd(TurnEnd::EndTurn);
+        view.apply_agent_chat_events_for(&first, [done.clone()], window, cx);
+        view.apply_agent_chat_events([done], window, cx);
+    });
+    work.read(|view, _| assert_eq!(view.agent_chat_status().unwrap().working, 0));
+    work.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    work.visual
+        .update(|window, app| window.simulate_next_frame(app));
+    work.settle();
+    work.click(AGENT_CHAT);
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::AgentChat));
+        assert!(view.tool_window_focused(ToolWindowId::AgentChat));
+    });
+    right_click(&mut work, "statusbar");
+    work.click("menu-row-0-4");
+    assert!(work.bounds(AGENT_CHAT).is_none());
+    let written = fs::read_to_string(config.path().join("settings.json")).unwrap();
+    let settings = settings::load(&Settings::default(), Some(&written)).unwrap();
+    assert!(!settings.status_bar_items_agent_chat);
 }
