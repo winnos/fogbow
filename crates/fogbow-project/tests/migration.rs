@@ -543,6 +543,38 @@ fn a_second_session_blocks_both_retries_after_the_first_session_exits() {
 }
 
 #[test]
+fn lower_case_cache_is_selected_when_upper_case_is_absent() {
+    for add_uppercase in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let lower = home.path().join("Library/Caches/tempest");
+        let upper = home.path().join("Library/Caches/Tempest");
+        fs::create_dir_all(&lower).unwrap();
+        fs::write(lower.join("adapter"), b"lower").unwrap();
+        let distinct = !upper.exists();
+        if add_uppercase && distinct {
+            fs::create_dir(&upper).unwrap();
+            fs::write(upper.join("adapter"), b"upper").unwrap();
+        }
+        let (_, [_, cache]) = migration::app_support(home.path());
+        assert!(matches!(cache, Outcome::Migrated(_)), "{cache:?}");
+        let destination = migration::caches(home.path());
+        let expected: &[u8] = if add_uppercase && distinct {
+            b"upper"
+        } else {
+            b"lower"
+        };
+        assert_eq!(fs::read(destination.join("adapter")).unwrap(), expected);
+        let source = if !add_uppercase && distinct {
+            &lower
+        } else {
+            &upper
+        };
+        assert_eq!(marker(&destination)["source"], source.to_str().unwrap());
+        assert_eq!(fs::read(lower.join("adapter")).unwrap(), b"lower");
+    }
+}
+
+#[test]
 fn app_support_migrates_both_roots_using_only_the_supplied_home() {
     let home = tempfile::tempdir().unwrap();
     let old_support = home.path().join("Library/Application Support/Tempest");

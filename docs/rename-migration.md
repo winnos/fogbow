@@ -22,9 +22,9 @@ existing scratch file's new path. For a scratch file deleted before migration,
 the copied index remains under the old path.
 
 On a case-insensitive volume, `Caches/tempest` and `Caches/Tempest` refer to the
-same directory. The default download path for `scripts/prepare-js-debug.sh`
-is now `~/Library/Caches/fogbow/`. On a case-sensitive volume, a separate
-lowercase cache stays at its original path.
+same directory. On a case-sensitive volume, Fogbow uses `Caches/tempest` if
+`Caches/Tempest` is absent. The default download path for
+`scripts/prepare-js-debug.sh` is now `~/Library/Caches/fogbow/`.
 
 Links that resolve inside the Tempest root are redirected to the corresponding
 Fogbow path. Links to outside data keep their targets. Fogbow stops migration

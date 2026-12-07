@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 const LEGACY_SUPPORT: &str = "Library/Application Support/Tempest";
 const SUPPORT: &str = "Library/Application Support/Fogbow";
 const LEGACY_CACHES: &str = "Library/Caches/Tempest";
+const LEGACY_LOWERCASE_CACHES: &str = "Library/Caches/tempest";
 const CACHES: &str = "Library/Caches/Fogbow";
 const MARKER: &str = ".migration.json";
 
@@ -52,11 +53,25 @@ pub fn app_support(home: &Path) -> (PathBuf, [Outcome; 2]) {
     let support = support_root(home);
     let outcomes = [
         migrate_root(&legacy_support_root(home), &support),
-        Paths::new(&home.join(LEGACY_CACHES), &caches(home), &support)
-            .and_then(|paths| paths.run(&Filesystem))
-            .unwrap_or_else(Outcome::Failed),
+        migrate_caches(home, &support).unwrap_or_else(Outcome::Failed),
     ];
     (support, outcomes)
+}
+
+fn migrate_caches(home: &Path, support: &Path) -> io::Result<Outcome> {
+    let upper = home.join(LEGACY_CACHES);
+    let lower = home.join(LEGACY_LOWERCASE_CACHES);
+    let new = caches(home);
+    let alternate = Paths::new(&lower, &new, support)?;
+    if !present(&upper)?
+        || alternate
+            .marker()?
+            .is_some_and(|marker| alternate.has_skips(&marker))
+    {
+        alternate.run(&Filesystem)
+    } else {
+        Paths::new(&upper, &new, support)?.run(&Filesystem)
+    }
 }
 
 pub fn migrate_root(old: &Path, new: &Path) -> Outcome {
