@@ -508,7 +508,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             coverage_window: Default::default(),
-            agent_chat: crate::agent_chat::Panel,
+            agent_chat: crate::agent_chat::Panel::default(),
             test_subject_notice: None,
             welcome: None,
             workspace_history: Default::default(),
@@ -2114,6 +2114,7 @@ impl Foundation {
         context.local_definition |= self.python_definition_generation().is_some();
         self.ruff_intention_action_context(&mut context);
         context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
+        context.agent_install_available = self.agent_install_command().is_some();
         context.can_run_all_cargo_tests =
             context.can_run_tests_in_file && self.active_rust_test_source();
         context
@@ -2204,6 +2205,7 @@ impl Render for Foundation {
         self.sync_stash_visibility(cx);
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
+        self.sync_agent_discovery(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let adapter = adapter.for_view_mode(self.view_mode.mode());
         let font = (
@@ -2999,6 +3001,23 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::AgentChat, window, cx);
                 }))
             })
+            .when(
+                ActionId::CopyAgentInstallCommand
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::CopyAgentInstallCommand, _, cx| {
+                            if let Some(command) = this.agent_install_command() {
+                                crate::clipboard_history::write(
+                                    ClipboardItem::new_string(command.into()),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                },
+            )
             .when(
                 ActionId::ToggleNavigationBar.spec().enabled(&context, true),
                 |el| {

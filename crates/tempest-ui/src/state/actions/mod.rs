@@ -222,6 +222,7 @@ pub struct ActionContext {
     pub web_action_document: bool,
     pub can_run_all_cargo_tests: bool,
     pub rust_lsp_can_start: bool,
+    pub agent_install_available: bool,
 }
 
 fn python_interpreter_menu(c: &ActionContext) -> bool {

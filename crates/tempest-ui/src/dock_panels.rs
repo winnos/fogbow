@@ -95,7 +95,7 @@ pub(crate) fn panel(
         ToolWindowId::Coverage => view.coverage_window_view(a, cx),
         ToolWindowId::Bookmarks => view.bookmarks_window_view(a, cx),
         ToolWindowId::Todo => view.todo_window_view(a, cx),
-        ToolWindowId::AgentChat => view.agent_chat.render(view.server_trust(), a),
+        ToolWindowId::AgentChat => view.agent_chat_view(a),
     }
 }
 

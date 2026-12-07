@@ -346,6 +346,7 @@ macro_rules! action_table {
             RustSettings, "RustSettings", "Rust Settings…", None, None, 3, Some(always), true;
             RunAllTests, "RunAllTests", "Run All Tests", None, None, 5, Some(|context| context.can_run_all_cargo_tests), true;
             AgentChat, "AgentChat", "Agent Chat", None, None, 6, Some(always), true;
+            CopyAgentInstallCommand, "CopyAgentInstallCommand", "Copy Agent Install Command", Some("Copy"), None, 6, Some(|context| context.agent_install_available), false;
         }
     };
 }

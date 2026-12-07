@@ -610,6 +610,7 @@ expanded when recent projects are available.
 | `RustSettings` | Rust Settings… | Unbound | Built |
 | `RunAllTests` | Run All Tests | Unbound | Built |
 | `AgentChat` | Agent Chat | Unbound | Built |
+| `CopyAgentInstallCommand` | Copy Agent Install Command | Unbound | Built |
 
 <!-- /actions -->
 

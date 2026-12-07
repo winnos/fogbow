@@ -744,5 +744,6 @@ mod cargo_run_tests;
 pub mod rust_perf;
 
 mod agent_chat;
+mod agent_chat_bridge;
 #[cfg(test)]
 mod agent_chat_tests;
