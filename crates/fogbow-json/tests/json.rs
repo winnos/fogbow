@@ -10,6 +10,8 @@ mod differential;
 mod end_to_end;
 #[path = "json/hover.rs"]
 mod hover;
+#[path = "json/legacy_schema_uri.rs"]
+mod legacy_schema_uri;
 #[path = "json/lexer.rs"]
 mod lexer;
 #[path = "json/line_index.rs"]

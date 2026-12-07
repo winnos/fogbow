@@ -9,7 +9,7 @@ mod schema;
 pub mod syntax;
 mod validate;
 
-pub use catalog::{BundledSchema, bundled, bundled_by_name, bundled_for_uri};
+pub use catalog::{BundledSchema, bundled, bundled_by_name, bundled_for_uri, canonical_schema_uri};
 pub use complete::{CompletionItem, CompletionKind, Documentation, complete};
 pub use diagnostic::{Diagnostic, Severity};
 pub use hover::{Hover, hover};

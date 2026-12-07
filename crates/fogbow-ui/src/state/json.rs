@@ -310,6 +310,15 @@ impl Request {
                         .restrict_document_schemas(restriction.clone());
                     worker.restriction = restriction;
                 }
+                if let Some((uri, _)) = Resolver::schema_association(
+                    &self.path,
+                    &self.root,
+                    &document,
+                    &self.configuration.mappings,
+                ) && let Some(config) = config_schemas::for_uri(&uri)
+                {
+                    config.register(&mut worker.resolver);
+                }
                 let mut resolved = worker.resolver.resolve(
                     &self.path,
                     &self.root,
@@ -409,7 +418,12 @@ pub(crate) fn schema_target(target: &str, home: Option<&Path>) -> Option<String>
     {
         return Some(target.to_owned());
     }
-    fogbow_json::bundled_by_name(target).map(|schema| schema.uri.to_owned())
+    if let Some(config) = config_schemas::for_uri(target) {
+        return Some(config.uri().to_owned());
+    }
+    fogbow_json::bundled_by_name(target)
+        .or_else(|| fogbow_json::bundled_for_uri(target))
+        .map(|schema| schema.uri.to_owned())
 }
 
 fn user_mappings(mappings: &SchemaMappings) -> Mappings {
@@ -467,12 +481,20 @@ mod config_schemas {
         }
     }
 
-    pub(super) fn name(uri: &str) -> Option<&'static str> {
-        match uri {
-            SETTINGS_URI => Some(SETTINGS_NAME),
-            KEYMAP_URI => Some(KEYMAP_NAME),
+    pub(super) fn for_uri(uri: &str) -> Option<ConfigSchema> {
+        let uri = fogbow_json::canonical_schema_uri(uri);
+        match uri.strip_suffix('#').unwrap_or(&uri) {
+            SETTINGS_URI => Some(ConfigSchema::Settings),
+            KEYMAP_URI => Some(ConfigSchema::Keymap),
             _ => None,
         }
+    }
+
+    pub(super) fn name(uri: &str) -> Option<&'static str> {
+        for_uri(uri).map(|config| match config {
+            ConfigSchema::Settings => SETTINGS_NAME,
+            ConfigSchema::Keymap => KEYMAP_NAME,
+        })
     }
 
     pub(super) fn for_path(directory: &Path, path: &Path) -> Option<ConfigSchema> {
@@ -608,6 +630,10 @@ mod config_schemas {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "legacy_schema_uri_tests.rs"]
+mod legacy_schema_uri_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,3 +1,16 @@
+use std::borrow::Cow;
+
+pub(crate) const SCHEMA_PREFIX: &str = "fogbow://schemas/";
+const LEGACY_SCHEMA_PREFIX: &str = "tempest://schemas/";
+
+/// Normalize first-party schema URIs saved by older versions.
+pub fn canonical_schema_uri(uri: &str) -> Cow<'_, str> {
+    match uri.strip_prefix(LEGACY_SCHEMA_PREFIX) {
+        Some(suffix) => Cow::Owned(format!("{SCHEMA_PREFIX}{suffix}")),
+        None => Cow::Borrowed(uri),
+    }
+}
+
 /// An embedded schema and the document path globs that select it.
 #[derive(Debug)]
 pub struct BundledSchema {
@@ -97,7 +110,8 @@ pub fn bundled_by_name(name: &str) -> Option<&'static BundledSchema> {
 /// Matches bundled IDs and registered aliases, allowing an empty fragment.
 /// SchemaStore IDs also accept either host, scheme and `.json` suffix.
 pub fn bundled_for_uri(uri: &str) -> Option<&'static BundledSchema> {
-    let uri = uri.strip_suffix('#').unwrap_or(uri);
+    let canonical = canonical_schema_uri(uri);
+    let uri = canonical.strip_suffix('#').unwrap_or(&canonical);
     if let Some(schema) = SCHEMAS
         .iter()
         .find(|schema| schema.uri == uri || schema.aliases.contains(&uri))

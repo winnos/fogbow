@@ -12,10 +12,13 @@ use std::{
 
 use globset::{GlobBuilder, GlobMatcher};
 
-use crate::schema::{decode_uri_path, is_meta_schema, without_userinfo};
 use crate::{
     BundledSchema, Diagnostic, Document, SchemaError, SchemaId, SchemaSet, Severity, bundled,
-    bundled_for_uri,
+    bundled_for_uri, canonical_schema_uri,
+};
+use crate::{
+    catalog::SCHEMA_PREFIX,
+    schema::{decode_uri_path, is_meta_schema, without_userinfo},
 };
 
 /// The effective string value and source range of the document's root `$schema`.
@@ -154,12 +157,18 @@ impl Resolver {
 
         self.register_bundle();
         resolved.source = Some(source);
-        let display_uri = without_userinfo(&uri);
-        resolved.schema = if let Some(schema) = bundled_for_uri(&uri) {
+        let canonical = canonical_schema_uri(&uri);
+        let uri = canonical.as_ref();
+        let display_uri = without_userinfo(uri);
+        resolved.schema = if let Some(schema) = bundled_for_uri(uri) {
             self.schemas.lookup(schema.uri)
+        } else if uri.starts_with(SCHEMA_PREFIX)
+            && let Some(schema) = self.schemas.lookup(uri)
+        {
+            Some(schema)
         } else if uri.starts_with("http://") || uri.starts_with("https://") {
-            let schema = self.schemas.lookup(&uri);
-            if schema.is_none() && !is_meta_schema(&uri) {
+            let schema = self.schemas.lookup(uri);
+            if schema.is_none() && !is_meta_schema(uri) {
                 resolved.diagnostics.push(diagnostic(
                     Severity::Info,
                     range,
@@ -178,7 +187,7 @@ impl Resolver {
             } else {
                 None
             };
-            let local = local_target(&uri, base).and_then(|path| {
+            let local = local_target(uri, base).and_then(|path| {
                 let path = path.canonicalize().map_err(|error| error.to_string())?;
                 if let Some(root) = restriction.as_deref() {
                     if !path.starts_with(root) {
