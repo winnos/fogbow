@@ -8,7 +8,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tempest_agent::{
-    event::{AgentEvent, Decision, ProposedEdit, ToolKind, ToolStatus, ToolSubject, TurnEnd},
+    event::{
+        APPLIED_WITHOUT_ASKING, AgentEvent, Decision, ProposedEdit, ToolKind, ToolStatus,
+        ToolSubject, TurnEnd,
+    },
     preset::AgentId,
 };
 use tempest_diff::{LineKind, diff_lines};
@@ -131,8 +134,12 @@ impl Item {
     pub fn saved_content(&self) -> Content {
         let mut content = self.content.clone();
         if let Content::Card {
-            kind, title, diff, ..
+            kind,
+            title,
+            diff,
+            status,
         } = &mut content
+            && !(*status == CardStatus::Applied && title == APPLIED_WITHOUT_ASKING)
         {
             let path = match &self.subject {
                 Some(ToolSubject::Path(path)) => Some(path),

@@ -20,8 +20,8 @@ use crate::{
     claude::edit::file_text,
     discovery::trusted_root,
     event::{
-        AgentEvent, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus, ToolSubject,
-        TurnEnd,
+        APPLIED_WITHOUT_ASKING, AgentEvent, PermissionMode, PromptPart, ProposedEdit, ToolKind,
+        ToolStatus, ToolSubject, TurnEnd,
     },
     process::{AgentProcess, SpawnError},
     session::{Command, Config},
@@ -652,7 +652,7 @@ impl Turn {
                 worker.emit(AgentEvent::AppliedEdit {
                     id: tool.tool_call_id,
                     title: if ask {
-                        "Applied without asking (allowed by the agent's own settings)"
+                        APPLIED_WITHOUT_ASKING
                     } else {
                         "Applied edit"
                     }

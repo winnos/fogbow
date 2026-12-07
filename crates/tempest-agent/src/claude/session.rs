@@ -23,8 +23,8 @@ use crate::{
     acp::confine_project_read,
     discovery::trusted_root,
     event::{
-        AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
-        ToolSubject, TurnEnd,
+        APPLIED_WITHOUT_ASKING, AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit,
+        ToolKind, ToolStatus, ToolSubject, TurnEnd,
     },
     ndjson::{LineSplitter, Record},
     process::{AgentProcess, SpawnError},
@@ -43,7 +43,6 @@ const INTERRUPT_ID: &str = "tempest-interrupt";
 const OUTSIDE: &str = "outside this project";
 const STALE_EDIT: &str =
     "Edit preview is stale or unavailable. Read the file again before proposing an edit.";
-const APPLIED_WITHOUT_ASKING: &str = "Applied without asking (allowed by the agent's own settings)";
 
 pub(crate) fn start(
     mut config: Config,

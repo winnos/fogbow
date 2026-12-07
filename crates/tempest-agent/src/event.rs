@@ -4,6 +4,9 @@ use std::{path::PathBuf, process::ExitStatus};
 
 use serde::{Deserialize, Serialize};
 
+pub const APPLIED_WITHOUT_ASKING: &str =
+    "Applied without asking (allowed by the agent's own settings)";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     SessionReady {

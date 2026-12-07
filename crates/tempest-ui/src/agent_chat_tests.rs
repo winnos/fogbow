@@ -1567,6 +1567,7 @@ fn tool_cards_show_relative_paths_commands_status_and_read_only_edits(cx: &mut T
     paint(&mut visual);
     assert!(visual.debug_bounds("agent-chat-card-diff-4").is_some());
     reap_composer_agent(&owner, &mut visual);
+    assert_saved_native_edit(cx, &owner, project.path(), 4, "src/lib.rs");
 }
 
 #[gpui::test]
@@ -2415,6 +2416,44 @@ fn acp_edits_applied_by_the_agent_have_a_read_only_before_after_diff(cx: &mut Te
     assert!(visual.debug_bounds("agent-chat-accept-3").is_none());
     assert!(visual.debug_bounds("agent-chat-reject-3").is_none());
     reap_composer_agent(&owner, &mut visual);
+    assert_saved_native_edit(cx, &owner, project.path(), 3, "note.txt");
+}
+
+fn assert_saved_native_edit(
+    cx: &TestAppContext,
+    owner: &Entity<Foundation>,
+    root: &std::path::Path,
+    row: usize,
+    path: &str,
+) {
+    use crate::state::agent_chat::transcript::{CardStatus, Content};
+
+    let store = open_store(root);
+    owner.read_with(cx, |view, _| {
+        store
+            .save(
+                "round-trip",
+                &view.agent_chat.active.conversation.session,
+                1,
+                1,
+            )
+            .unwrap();
+    });
+    let saved = store.load("round-trip").unwrap().unwrap().into_session();
+    let Content::Card {
+        status: CardStatus::Applied,
+        title,
+        diff: Some(diff),
+        ..
+    } = &saved.items()[row].content
+    else {
+        panic!("expected a restored applied edit with a diff summary");
+    };
+    assert_eq!(diff.path, std::path::Path::new(path));
+    assert_eq!(
+        title,
+        "Applied without asking (allowed by the agent's own settings)"
+    );
 }
 
 #[gpui::test]
