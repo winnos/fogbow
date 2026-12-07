@@ -40,11 +40,9 @@ impl Foundation {
             return;
         }
 
-        let startup = self.start_agent_chat_session(
-            config.expect("a new session requires a launch configuration"),
-            window,
-            cx,
-        );
+        let (agent, config) = config.expect("a new session requires a launch configuration");
+        self.agent_chat.conversation.session.agent = agent;
+        let startup = self.start_agent_chat_session(config, window, cx);
         cx.spawn_in(window, async move |view, cx| {
             let started = startup.await;
             let _ = cx.update(|window, app| {

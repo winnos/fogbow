@@ -115,6 +115,16 @@ use their defaults. For example:
 | `rust.analyzer.arguments` | `""` | Arguments to pass to rust-analyzer, with shell-style quoting. |
 | `rust.checkOnSave.command` | `"check"` | Use `"check"` or `"clippy"` for Rust diagnostics on save. |
 | `rust.cargo.features` | `""` | Cargo feature names separated by spaces or commas. Use `all` on its own to enable all features. |
+| `agents.default` | `"claude"` | Choose `claude`, `gemini`, `codex`, or `custom` for new chats. |
+| `agents.claude.path` | `""` | Claude Code executable path. Leave empty for automatic discovery. |
+| `agents.claude.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.gemini.path` | `""` | Gemini CLI executable path. Leave empty for automatic discovery. |
+| `agents.gemini.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.codex.path` | `""` | Codex ACP adapter executable path. Leave empty for automatic discovery. |
+| `agents.codex.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.custom.command` | `""` | Executable path or command for the custom ACP agent. |
+| `agents.custom.arguments` | `""` | Arguments for the custom ACP agent, with shell-style quoting. |
+| `agents.custom.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

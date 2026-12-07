@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
 
+use super::agent_chat::settings::{AgentChoice, Mode as AgentMode};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -35,6 +37,8 @@ pub enum SettingType {
     TodoPatterns,
     KeepAwakeMode,
     RustCheckCommand,
+    AgentId,
+    AgentPermissionMode,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -214,6 +218,16 @@ settings_schema! {
     rust_analyzer_arguments: String, "rust.analyzer.arguments", String, String::new(), None, "Arguments to pass to rust-analyzer, with shell-style quoting.";
     rust_check_command: super::rust_settings::CheckCommand, "rust.checkOnSave.command", RustCheckCommand, super::rust_settings::CheckCommand::Check, None, "Use cargo check or cargo clippy for Rust diagnostics on save.";
     rust_cargo_features: String, "rust.cargo.features", String, String::new(), None, "Cargo feature names separated by spaces or commas. Use all to enable all features.";
+    agents_default: AgentChoice, "agents.default", AgentId, AgentChoice::Claude, None, "Choose the agent for new chats.";
+    agents_claude_path: String, "agents.claude.path", String, String::new(), None, "Claude Code executable path. Leave empty for automatic discovery.";
+    agents_claude_mode: AgentMode, "agents.claude.permissionMode", AgentPermissionMode, AgentMode::Ask, None, "Choose ask or fullAccess. Ask mode cannot override the agent's own allow rules.";
+    agents_gemini_path: String, "agents.gemini.path", String, String::new(), None, "Gemini CLI executable path. Leave empty for automatic discovery.";
+    agents_gemini_mode: AgentMode, "agents.gemini.permissionMode", AgentPermissionMode, AgentMode::Ask, None, "Choose ask or fullAccess. Ask mode cannot override the agent's own allow rules.";
+    agents_codex_path: String, "agents.codex.path", String, String::new(), None, "Codex ACP adapter executable path. Leave empty for automatic discovery.";
+    agents_codex_mode: AgentMode, "agents.codex.permissionMode", AgentPermissionMode, AgentMode::Ask, None, "Choose ask or fullAccess. Ask mode cannot override the agent's own allow rules.";
+    agents_custom_command: String, "agents.custom.command", String, String::new(), None, "Executable path or command for the custom ACP agent.";
+    agents_custom_arguments: String, "agents.custom.arguments", String, String::new(), None, "Arguments for the custom ACP agent, with shell-style quoting.";
+    agents_custom_mode: AgentMode, "agents.custom.permissionMode", AgentPermissionMode, AgentMode::Ask, None, "Choose ask or fullAccess. Ask mode cannot override the agent's own allow rules.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -287,6 +301,16 @@ pub fn load(_previous: &Settings, source: Option<&str>) -> Result<Settings, Conf
                 "rust.analyzer.arguments: Close the quote or escape in the arguments",
             ));
         }
+        if key == "agents.custom.arguments"
+            && shlex::split(&settings.agents_custom_arguments).is_none()
+        {
+            return Err(ConfigError::at(
+                "settings.json",
+                source,
+                property.value.start(),
+                "agents.custom.arguments: Close the quote or escape in the arguments",
+            ));
+        }
     }
     Ok(settings)
 }
@@ -294,6 +318,77 @@ pub fn load(_previous: &Settings, source: Option<&str>) -> Result<Settings, Conf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_settings_parse_each_command_and_permission_mode() {
+        use crate::state::agent_chat::settings::LaunchSettings;
+        use tempest_agent::{event::PermissionMode, preset::AgentId};
+
+        let mut settings = load(
+            &Settings::default(),
+            Some(
+                r#"{
+            "agents.default": "custom",
+            "agents.claude.path": "bin/claude",
+            "agents.claude.permissionMode": "fullAccess",
+            "agents.gemini.path": "bin/gemini",
+            "agents.gemini.permissionMode": "fullAccess",
+            "agents.codex.path": "bin/codex-acp",
+            "agents.codex.permissionMode": "fullAccess",
+            "agents.custom.command": "bin/acp",
+            "agents.custom.arguments": "--stdio 'two words'",
+            "agents.custom.permissionMode": "fullAccess"
+        }"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(settings.agents_default, AgentChoice::Custom);
+        assert_eq!(
+            LaunchSettings::selected(&settings).arguments(),
+            ["--stdio", "two words"]
+        );
+        for (choice, id, command) in [
+            (AgentChoice::Claude, AgentId::Claude, "bin/claude"),
+            (AgentChoice::Gemini, AgentId::Gemini, "bin/gemini"),
+            (AgentChoice::Codex, AgentId::Codex, "bin/codex-acp"),
+            (AgentChoice::Custom, AgentId::Custom, "bin/acp"),
+        ] {
+            settings.agents_default = choice;
+            let selected = LaunchSettings::selected(&settings);
+            assert_eq!(selected.preset.id, id);
+            assert_eq!(selected.command, command);
+            assert_eq!(selected.mode, PermissionMode::FullAccess);
+        }
+    }
+
+    #[test]
+    fn invalid_agent_settings_report_their_own_key() {
+        let settings = Settings::default();
+        let mut count = 0;
+        for spec in SETTINGS
+            .iter()
+            .filter(|spec| spec.key.starts_with("agents."))
+        {
+            let source = serde_json::json!({spec.key: false}).to_string();
+            let error = load(&settings, Some(&source)).unwrap_err();
+            assert!(error.to_string().contains(spec.key), "{error}");
+            count += 1;
+        }
+        assert_eq!(count, 10);
+        for (key, value) in [
+            ("agents.default", "unknown"),
+            ("agents.claude.permissionMode", "full-access"),
+            ("agents.custom.arguments", "'unterminated"),
+        ] {
+            let source = serde_json::json!({key: value}).to_string();
+            assert!(
+                load(&settings, Some(&source))
+                    .unwrap_err()
+                    .to_string()
+                    .contains(key)
+            );
+        }
+    }
     use std::collections::HashSet;
 
     #[test]
@@ -542,6 +637,16 @@ mod tests {
             "rust.analyzer.arguments",
             "rust.checkOnSave.command",
             "rust.cargo.features",
+            "agents.default",
+            "agents.claude.path",
+            "agents.claude.permissionMode",
+            "agents.gemini.path",
+            "agents.gemini.permissionMode",
+            "agents.codex.path",
+            "agents.codex.permissionMode",
+            "agents.custom.command",
+            "agents.custom.arguments",
+            "agents.custom.permissionMode",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

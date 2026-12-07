@@ -1,13 +1,14 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use gpui::{prelude::*, *};
 use tempest_agent::{
-    discovery::{self, Located},
+    discovery::{self, GeminiProbe, GeminiProbeError, Located},
     event::AgentEvent,
-    preset::{InstallHint, PRESETS, Preset},
+    preset::{AgentId, InstallHint, PRESETS},
     session::{Config, Session},
 };
 
@@ -15,11 +16,12 @@ use crate::{
     agent_chat_composer::Composer,
     agent_chat_list::Conversation,
     foundation::Foundation,
-    state::{agent_chat::transcript::Status, dock::ToolWindowId},
+    state::{
+        agent_chat::{settings::LaunchSettings, transcript::Status},
+        dock::ToolWindowId,
+    },
     theme_adapter::{ThemeAdapter, color, length},
 };
-
-pub(crate) const DEFAULT_AGENT: Preset = PRESETS[0];
 
 pub(crate) struct Panel {
     pub(crate) conversation: Conversation,
@@ -28,18 +30,20 @@ pub(crate) struct Panel {
     pub(crate) session: Option<Session>,
     pub(crate) stopping: bool,
     discovery: Option<Discovery>,
+    gemini_probe: Arc<Mutex<GeminiProbe>>,
     notify_pending: bool,
 }
 
 impl Panel {
     pub(crate) fn new(focus: FocusHandle) -> Self {
         Self {
-            conversation: Conversation::new(DEFAULT_AGENT.id),
+            conversation: Conversation::new(PRESETS[0].id),
             events: None,
             composer: Composer::new(focus),
             session: None,
             stopping: false,
             discovery: None,
+            gemini_probe: Arc::default(),
             notify_pending: false,
         }
     }
@@ -47,8 +51,13 @@ impl Panel {
 
 struct Discovery {
     input: DiscoveryInput,
-    located: Option<Located>,
-    path: Option<OsString>,
+    resolved: Option<Resolved>,
+}
+
+struct Resolved {
+    located: Located,
+    path: OsString,
+    arguments: Result<Vec<OsString>, GeminiProbeError>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -56,6 +65,7 @@ struct DiscoveryInput {
     root: PathBuf,
     directory: PathBuf,
     injected_path: Option<OsString>,
+    launch: LaunchSettings,
 }
 
 impl Foundation {
@@ -78,19 +88,23 @@ impl Foundation {
             self.agent_chat.discovery = None;
             return;
         };
-        if !self.dock.showing(ToolWindowId::AgentChat)
-            || self.agent_chat.discovery.as_ref().is_some_and(|current| {
-                current.input.root == root
-                    && current.input.directory == directory
-                    && current.input.injected_path.as_deref() == path
-            })
-        {
+        if !self.dock.showing(ToolWindowId::AgentChat) {
+            return;
+        }
+        let launch = LaunchSettings::selected(&self.settings);
+        if self.agent_chat.discovery.as_ref().is_some_and(|current| {
+            current.input.root == root
+                && current.input.directory == directory
+                && current.input.injected_path.as_deref() == path
+                && current.input.launch == launch
+        }) {
             return;
         }
         let input = DiscoveryInput {
             root: root.to_owned(),
             directory: directory.to_owned(),
             injected_path: path.map(OsStr::to_owned),
+            launch,
         };
         let lookup = crate::run_environment::path(
             input.injected_path.as_ref(),
@@ -99,23 +113,41 @@ impl Foundation {
         );
         self.agent_chat.discovery = Some(Discovery {
             input: input.clone(),
-            located: None,
-            path: None,
+            resolved: None,
         });
         let worker_input = input.clone();
+        let gemini_probe = self.agent_chat.gemini_probe.clone();
         let locate = cx.background_executor().spawn(async move {
             let path = lookup.await.path;
+            let launch = &worker_input.launch;
             let located = discovery::locate(
-                &DEFAULT_AGENT,
-                None,
+                launch.preset,
+                Some(Path::new(&launch.command)),
                 &worker_input.root,
                 &path,
                 &worker_input.directory,
             );
-            (located, path)
+            let arguments = match (&located, launch.preset.id) {
+                (Located::Executable(executable), AgentId::Gemini) => gemini_probe
+                    .lock()
+                    .unwrap()
+                    .probe(
+                        executable,
+                        &worker_input.root,
+                        &path,
+                        &worker_input.directory,
+                    )
+                    .map(|flag| vec![flag.into()]),
+                _ => Ok(launch.arguments()),
+            };
+            Resolved {
+                located,
+                path,
+                arguments,
+            }
         });
         cx.spawn(async move |view, cx| {
-            let (located, path) = locate.await;
+            let resolved = locate.await;
             let _ = view.update(cx, |view, cx| {
                 if view.agent_discovery_scope()
                     != Some((
@@ -129,8 +161,7 @@ impl Foundation {
                 if let Some(current) = &mut view.agent_chat.discovery
                     && current.input == input
                 {
-                    current.located = Some(located);
-                    current.path = Some(path);
+                    current.resolved = Some(resolved);
                     cx.notify();
                 }
             });
@@ -138,9 +169,19 @@ impl Foundation {
         .detach();
     }
 
+    fn agent_discovery(&self) -> Option<&Discovery> {
+        let (root, directory, path) = self.agent_discovery_scope()?;
+        let current = self.agent_chat.discovery.as_ref()?;
+        let input = &current.input;
+        (input.root == root
+            && input.directory == directory
+            && input.injected_path.as_deref() == path
+            && input.launch == LaunchSettings::selected(&self.settings))
+        .then_some(current)
+    }
+
     fn agent_install_hint(&self) -> Option<InstallHint> {
-        self.agent_discovery_scope()?;
-        match self.agent_chat.discovery.as_ref()?.located.as_ref()? {
+        match &self.agent_discovery()?.resolved.as_ref()?.located {
             Located::NotInstalled(hint) => *hint,
             _ => None,
         }
@@ -150,18 +191,23 @@ impl Foundation {
         Some(self.agent_install_hint()?.command)
     }
 
-    pub(crate) fn agent_launch_config(&self) -> Option<Config> {
-        self.agent_discovery_scope()?;
-        let discovery = self.agent_chat.discovery.as_ref()?;
-        let Located::Executable(executable) = discovery.located.as_ref()? else {
+    pub(crate) fn agent_launch_config(&self) -> Option<(AgentId, Config)> {
+        let discovery = self.agent_discovery()?;
+        let resolved = discovery.resolved.as_ref()?;
+        let Located::Executable(executable) = &resolved.located else {
             return None;
         };
-        Some(Config::new(
+        let launch = &discovery.input.launch;
+        let mut config = Config::new(
             discovery.input.root.clone(),
             discovery.input.directory.clone(),
             executable.clone(),
-            discovery.path.clone()?,
-        ))
+            resolved.path.clone(),
+        );
+        config.protocol = launch.preset.protocol;
+        config.permission_mode = launch.mode;
+        config.acp_args = resolved.arguments.as_ref().ok()?.clone();
+        Some((launch.preset.id, config))
     }
 
     #[cfg(test)]
@@ -188,14 +234,25 @@ impl Foundation {
                 .child("Agent Chat is disabled in untrusted folders.")
                 .into_any_element();
         }
-        let located = self
-            .agent_chat
-            .discovery
-            .as_ref()
-            .and_then(|discovery| discovery.located.as_ref());
+        let selected = self.settings.agents_default.preset();
+        let resolved = self
+            .agent_discovery()
+            .and_then(|discovery| discovery.resolved.as_ref());
+        let located = resolved.map(|resolved| &resolved.located);
         let model = &self.agent_chat.conversation.session;
         let content = if !model.items().is_empty() {
             self.agent_chat_list(a, cx)
+        } else if selected.id == AgentId::Custom && self.settings.agents_custom_command.is_empty() {
+            section
+                .debug_selector(|| "agent-chat-custom-command-needed".into())
+                .child("Set a command in Settings → Tools → Agents")
+                .into_any_element()
+        } else if let Some(error) = resolved.and_then(|resolved| resolved.arguments.as_ref().err())
+        {
+            section
+                .debug_selector(|| "agent-chat-agent-check-failed".into())
+                .child(error.to_string())
+                .into_any_element()
         } else {
             match located {
                 Some(Located::Executable(_)) => section
@@ -204,7 +261,7 @@ impl Foundation {
                         div()
                             .debug_selector(|| "agent-chat-agent-name".into())
                             .text_color(color(a.theme.color.text_primary))
-                            .child(DEFAULT_AGENT.name),
+                            .child(selected.name),
                     )
                     .child("No conversation yet")
                     .into_any_element(),
@@ -212,7 +269,7 @@ impl Foundation {
                     .debug_selector(|| "agent-chat-not-installed".into())
                     .child(format!(
                         "{} could not be found on the login-shell PATH.",
-                        DEFAULT_AGENT.name
+                        selected.name
                     ))
                     .children(self.agent_install_hint().map(|hint| {
                         div()
@@ -243,7 +300,7 @@ impl Foundation {
                     .into_any_element(),
                 None => section
                     .debug_selector(|| "agent-chat-checking".into())
-                    .child(format!("Checking for {}…", DEFAULT_AGENT.name))
+                    .child(format!("Checking for {}…", selected.name))
                     .into_any_element(),
             }
         };
@@ -257,7 +314,10 @@ impl Foundation {
             .when(
                 model.status != Status::ReadOnly
                     && (self.agent_chat.session.is_some()
-                        || matches!(located, Some(Located::Executable(_)))),
+                        || resolved.is_some_and(|resolved| {
+                            matches!(resolved.located, Located::Executable(_))
+                                && resolved.arguments.is_ok()
+                        })),
                 |el| el.child(self.agent_chat_turn_controls(a, cx)),
             )
             .into_any_element()

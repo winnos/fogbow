@@ -120,8 +120,13 @@ fn an_untrusted_project_does_not_check_its_relative_path(cx: &mut TestAppContext
         &project.path().join("gemini"),
         "#!/usr/bin/python3\nfrom pathlib import Path\nPath('agent-ran').touch()\n",
     );
-    owner.update(&mut visual, |view, _| {
-        view.run_environment = Some(".".into())
+    owner.update(&mut visual, |view, cx| {
+        view.run_environment = Some(".".into());
+        let settings = crate::state::settings::load(
+            &view.settings,
+            Some(r#"{"agents.default":"gemini","agents.gemini.path":"./gemini"}"#),
+        );
+        view.apply_settings(settings, cx);
     });
     visual.dispatch_action(actions::AgentChat);
     assert!(visual.debug_bounds("agent-chat-untrusted").is_some());
@@ -282,6 +287,113 @@ fn mark_composer(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
 fn reap_composer_agent(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
     let session = owner.update(visual, |view, _| view.agent_chat.session.take().unwrap());
     assert!(futures::executor::block_on(session.shutdown()).is_some());
+}
+
+fn apply_agent_settings(owner: &Entity<Foundation>, visual: &mut VisualTestContext, source: &str) {
+    owner.update(visual, |view, cx| {
+        let settings = crate::state::settings::load(&view.settings, Some(source));
+        assert!(settings.is_ok(), "{settings:?}");
+        view.apply_settings(settings, cx);
+    });
+}
+
+#[gpui::test]
+fn the_configured_path_wins_and_full_access_applies_to_the_new_process(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::{Content, Status};
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("hello");
+    scenario.extend([
+        json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
+        json!({"expect":{"type":"user","message":{"role":"user","content":"again"}}}),
+        json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    let program = staged_claude(project.path(), &json!(scenario));
+    std::fs::rename(&program, project.path().join("bin/configured-claude")).unwrap();
+    executable(
+        &program,
+        "#!/usr/bin/python3\nfrom pathlib import Path\nPath('path-agent-ran').touch()\n",
+    );
+    apply_agent_settings(
+        &owner,
+        &mut visual,
+        r#"{
+        "agents.claude.path": "bin/configured-claude",
+        "agents.claude.permissionMode": "fullAccess"
+    }"#,
+    );
+    open_composer(cx, &mut visual);
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.conversation.session;
+            model.status == Status::Idle && model.agent_session_id.is_some()
+        })
+    });
+    apply_agent_settings(
+        &owner,
+        &mut visual,
+        r#"{
+        "agents.claude.path": "bin/configured-claude",
+        "agents.claude.permissionMode": "ask"
+    }"#,
+    );
+    visual.simulate_input("again");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.conversation.session;
+            model.status == Status::Idle
+                && model.items().back().is_some_and(
+                    |item| matches!(&item.content, Content::User { text, .. } if text == "again"),
+                )
+        })
+    });
+    let log = std::fs::read_to_string(project.path().join("wire-log")).unwrap();
+    assert_eq!(log.matches("\"argv\"").count(), 1);
+    assert!(log.contains("\"--permission-mode\", \"acceptEdits\""));
+    assert!(!project.path().join("path-agent-ran").exists());
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn selecting_gemini_names_it_and_resolves_its_acp_flag_in_a_trusted_project(
+    cx: &mut TestAppContext,
+) {
+    use tempest_agent::preset::{AgentId, Protocol};
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    executable(
+        &project.path().join("bin/gemini"),
+        "#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ['--help']\nprint('Enable client mode: --acp')\n",
+    );
+    apply_agent_settings(&owner, &mut visual, r#"{"agents.default":"gemini"}"#);
+    open_composer(cx, &mut visual);
+    assert!(visual.debug_bounds("agent-chat-agent-name").is_some());
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.settings.agents_default.preset().name, "Gemini CLI");
+        let (id, config) = view.agent_launch_config().unwrap();
+        assert_eq!(id, AgentId::Gemini);
+        assert_eq!(config.protocol, Protocol::Acp);
+        assert_eq!(config.acp_args, ["--acp"]);
+    });
+}
+
+#[gpui::test]
+fn a_custom_agent_with_no_command_shows_its_settings_hint(cx: &mut TestAppContext) {
+    let (_project, owner, mut visual) = workbench(cx, Some(true));
+    apply_agent_settings(&owner, &mut visual, r#"{"agents.default":"custom"}"#);
+    visual.dispatch_action(actions::AgentChat);
+    assert!(
+        visual
+            .debug_bounds("agent-chat-custom-command-needed")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("agent-chat-composer").is_none());
+    assert!(visual.debug_bounds("agent-chat-install-command").is_none());
 }
 
 #[gpui::test]
