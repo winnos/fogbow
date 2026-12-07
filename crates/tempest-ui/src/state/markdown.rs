@@ -504,6 +504,7 @@ enum Feature {
     Hover,
     Signature,
     Completion,
+    AgentTail,
     #[cfg(test)]
     Test,
 }
@@ -743,7 +744,37 @@ fn submit_documents<const N: usize>(
     documents: [Vec<Markup>; N],
     color: bool,
 ) -> impl Future<Output = [Document; N]> + Send + 'static {
-    let parsed = parse_queue().submit(source, move || {
+    let parsed = submit_bounded_documents(source, documents, color);
+    async move {
+        parsed
+            .await
+            .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
+    }
+}
+
+pub(crate) fn parse_agent_tail(
+    text: String,
+) -> impl Future<Output = Option<Document>> + Send + 'static {
+    let parsed = submit_bounded_documents(
+        (Caller::current(), Feature::AgentTail),
+        [vec![Markup {
+            kind: MarkupKind::Markdown,
+            text,
+        }]],
+        true,
+    );
+    async move {
+        let [document] = parsed.await?;
+        Some(document)
+    }
+}
+
+fn submit_bounded_documents<const N: usize>(
+    source: Source,
+    documents: [Vec<Markup>; N],
+    color: bool,
+) -> impl Future<Output = Option<[Document; N]>> + Send + 'static {
+    parse_queue().submit(source, move || {
         let mut input_left = INPUT_LIMIT;
         let mut lines_left = LINE_LIMIT;
         let documents = documents.map(|markup| prepare(markup, &mut input_left, &mut lines_left));
@@ -764,12 +795,7 @@ fn submit_documents<const N: usize>(
             }
             documents
         }
-    });
-    async move {
-        parsed
-            .await
-            .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1463,6 +1489,20 @@ pub(crate) mod tests {
             assert_eq!(spans.is_empty(), tag == "brainfuck", "{tag}");
         }
     }
+
+    #[test]
+    fn a_newer_agent_tail_replaces_a_queued_parse() {
+        use futures::executor::block_on;
+
+        let (release, wait) = mpsc::channel();
+        let hold = on_parse_thread(move || wait.recv().unwrap());
+        let stale = parse_agent_tail("stale".into());
+        let latest = parse_agent_tail("latest".into());
+        release.send(()).unwrap();
+        assert_eq!(block_on(hold), Some(()));
+        assert_eq!(block_on(stale), None);
+        assert_eq!(block_on(latest), Some(document("latest")));
+    }
     #[test]
     fn plain_text_markup_is_never_parsed_as_markdown() {
         let result = parse(&[Markup {
@@ -1811,7 +1851,7 @@ pub(crate) mod tests {
                         let prep = cpu_time() - started;
                         (vec![block_on(response)], prep)
                     }
-                    Feature::Test => unreachable!(),
+                    Feature::AgentTail | Feature::Test => unreachable!(),
                 };
                 let job = samples
                     .recv_timeout(WAIT)

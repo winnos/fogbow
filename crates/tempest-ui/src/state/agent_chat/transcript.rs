@@ -13,6 +13,9 @@ use tempest_agent::{
 };
 use tempest_diff::{LineKind, diff_lines};
 
+use super::segments::Segmenter;
+use crate::state::markdown::INPUT_LIMIT;
+
 pub const ITEM_LIMIT: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +71,7 @@ pub enum Content {
     },
     Markdown {
         text: String,
+        plain: bool,
     },
     Card {
         kind: ToolKind,
@@ -170,6 +174,7 @@ pub struct Session {
     items: VecDeque<Item>,
     dropped: usize,
     text_open: bool,
+    segmenter: Segmenter,
     // Absolute row positions stay valid across front eviction.
     tools: HashMap<String, usize>,
     pending: HashMap<String, usize>,
@@ -186,6 +191,7 @@ impl Session {
             items: VecDeque::new(),
             dropped: 0,
             text_open: false,
+            segmenter: Segmenter::default(),
             tools: HashMap::new(),
             pending: HashMap::new(),
         }
@@ -199,13 +205,16 @@ impl Session {
         self.dropped
     }
 
+    pub fn open_tail(&self) -> Option<usize> {
+        self.text_open.then(|| self.items.len() - 1)
+    }
+
     pub fn begin_turn(&mut self, text: String, chips: Vec<String>) -> Option<Change> {
         if matches!(self.status, Status::Working | Status::ReadOnly) {
             return None;
         }
         let before = self.bounds();
         self.status = Status::Working;
-        self.text_open = false;
         self.title
             .get_or_insert_with(|| text.lines().next().unwrap_or_default().into());
         self.push(Item::new(Content::User { text, chips }));
@@ -240,20 +249,9 @@ impl Session {
                 self.can_load = can_load;
             }
             AgentEvent::TextDelta(delta) if !delta.is_empty() => {
-                if self.text_open
-                    && let Some(Item {
-                        content: Content::Markdown { text },
-                        ..
-                    }) = self.items.back_mut()
-                {
-                    text.push_str(&delta);
-                    updated.push(before.end - 1);
-                } else {
-                    self.push(Item::new(Content::Markdown { text: delta }));
-                    self.text_open = true;
-                }
+                updated.extend(self.append_text(&delta));
             }
-            AgentEvent::TextBreak => self.text_open = false,
+            AgentEvent::TextBreak => self.break_text(),
             AgentEvent::TextDelta(_) | AgentEvent::ThoughtDelta(_) => {}
             AgentEvent::ToolCall {
                 id,
@@ -384,7 +382,11 @@ impl Session {
     }
 
     fn push(&mut self, item: Item) -> usize {
-        self.text_open = false;
+        self.break_text();
+        self.push_item(item)
+    }
+
+    fn push_item(&mut self, item: Item) -> usize {
         let row = self.bounds().end;
         self.items.push_back(item);
         if self.items.len() > ITEM_LIMIT {
@@ -394,6 +396,42 @@ impl Session {
             self.pending.retain(|_, row| *row >= self.dropped);
         }
         row
+    }
+
+    fn append_text(&mut self, delta: &str) -> Option<usize> {
+        let row = self.bounds().end.saturating_sub(1);
+        let mut updated = None;
+        let mut tail = String::new();
+        if self.text_open
+            && let Some(Item {
+                content: Content::Markdown { text, .. },
+                ..
+            }) = self.items.back_mut()
+        {
+            tail = std::mem::take(text);
+            updated = Some(row);
+        }
+        let settled = self.segmenter.append(&mut tail, delta);
+        self.text_open = !tail.is_empty();
+        let mut rows = settled
+            .into_iter()
+            .chain(self.text_open.then_some(tail))
+            .map(|text| Content::Markdown {
+                plain: text.len() > INPUT_LIMIT,
+                text,
+            });
+        if updated.is_some() {
+            self.items.back_mut().unwrap().content = rows.next().unwrap();
+        }
+        for content in rows {
+            self.push_item(Item::new(content));
+        }
+        updated
+    }
+
+    fn break_text(&mut self) {
+        self.text_open = false;
+        self.segmenter = Segmenter::default();
     }
 
     fn push_request(
@@ -446,7 +484,7 @@ impl Session {
         if self.status != Status::ReadOnly {
             self.status = status;
         }
-        self.text_open = false;
+        self.break_text();
         self.tools.clear();
         self.drain_pending()
     }
@@ -508,7 +546,8 @@ mod tests {
         assert_eq!(
             session.items()[1].content,
             Content::Markdown {
-                text: "An answer".into()
+                text: "An answer".into(),
+                plain: false,
             }
         );
         session.apply(AgentEvent::TurnEnd(TurnEnd::EndTurn));
@@ -536,7 +575,10 @@ mod tests {
         ] {
             assert_eq!(
                 session.items()[row].content,
-                Content::Markdown { text: text.into() }
+                Content::Markdown {
+                    text: text.into(),
+                    plain: false
+                }
             );
         }
     }
