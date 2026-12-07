@@ -220,16 +220,32 @@ impl TurnHost {
         let diff = tool.content.as_deref().and_then(types::tool_edit);
         let mut paths = tool.paths();
         let path = if diff.is_some() || kind == ToolKind::Edit {
+            if let Some(outside) = tool
+                .paths()
+                .find(|path| confine(&config.root, path).is_err())
+            {
+                reply.respond(Ok(selected(reject)));
+                let request_id = request_id(counter);
+                let _ = events.send(AgentEvent::PermissionRequest {
+                    request_id: request_id.clone(),
+                    tool: kind,
+                    title: "Edit refused".into(),
+                    detail: Some(format!(
+                        "{} — outside this project — refused",
+                        config.root.join(outside).display()
+                    )),
+                    edit: None,
+                });
+                let _ = events.send(AgentEvent::EditDecision {
+                    request_id,
+                    decision: deny("outside this project — refused"),
+                });
+                return;
+            }
             paths.next()
         } else {
             None
         };
-        if (kind == ToolKind::Edit || diff.is_some())
-            && paths.any(|path| confine(&config.root, path).is_err())
-        {
-            reply.respond(Ok(selected(reject)));
-            return;
-        }
         let target = match path
             .map(|path| Target::new(&config.root, path.into()))
             .transpose()

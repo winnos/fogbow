@@ -298,6 +298,56 @@ fn approval_and_rejection_choose_only_the_matching_once_option() {
 }
 
 #[test]
+fn outside_edit_permissions_are_reported_and_refused_in_both_modes() {
+    run(async {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+            for second_path in [false, true] {
+                let path = "{ROOT}/link-out/existing.txt";
+                let mut steps = fixture("permission-diff");
+                let content = &mut steps[5]["send"]["params"]["toolCall"]["content"];
+                if second_path {
+                    content.as_array_mut().unwrap().push(json!({
+                        "type": "diff", "path": path, "newText": "outside"
+                    }));
+                } else {
+                    content[0]["path"] = json!(path);
+                }
+                steps[6]["expect"]["result"]["outcome"]["optionId"] = json!("no");
+                let fake = Fake::scenario(steps);
+                let outside = link_out(&fake);
+                let mut config = fake.config();
+                config.permission_mode = mode;
+                let (session, mut events) = session::start(config).unwrap();
+                assert_eq!(next(&mut events).await, ready(false));
+                prompt(&session, "Approve edit");
+                let event = next(&mut events).await;
+                let detail = format!(
+                    "{} — outside this project — refused",
+                    fake.canonical.join("link-out/existing.txt").display()
+                );
+                assert!(
+                    matches!(event, AgentEvent::PermissionRequest { detail: Some(ref text), .. }
+                        if text == &detail),
+                    "expected the refused path, got {event:?}"
+                );
+                assert!(matches!(
+                    next(&mut events).await,
+                    AgentEvent::EditDecision {
+                        decision: Decision::Deny { .. },
+                        ..
+                    }
+                ));
+                finish_turn(session, &mut events).await;
+                assert_eq!(
+                    fs::read_to_string(outside.join("existing.txt")).unwrap(),
+                    "external fixture"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn a_permission_without_allow_once_is_rejected_or_cancelled_in_both_modes() {
     run(async {
         for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
