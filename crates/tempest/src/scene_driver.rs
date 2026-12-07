@@ -59,10 +59,12 @@ pub fn start(
     let agent_chat_scene = agent_chat_kind(scene);
     if let Some(kind) = agent_chat_scene {
         // RuntimeTrust owns this support directory for the lifetime of the app.
-        let bin = crate::agent_fixture::stage(&trust_directory, kind).unwrap_or_else(|error| {
-            eprintln!("tempest-scene-failed: Agent Chat fixture: {error}");
-            std::process::exit(1);
-        });
+        let root = PathBuf::from(std::env::args_os().nth(1).expect("Agent Chat fixture root"));
+        let bin =
+            crate::agent_fixture::stage(&trust_directory, &root, kind).unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Agent Chat fixture: {error}");
+                std::process::exit(1);
+            });
         view.update(cx, |view, cx| {
             view.prepare_agent_chat_scene_driver(&bin, cx)
         });

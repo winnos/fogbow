@@ -128,7 +128,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     .unwrap();
     let support = temporary.path().join("support");
     fs::create_dir(&support).unwrap();
-    let bin = fixture::stage(&support, kind).unwrap();
+    let bin = fixture::stage(&support, &root, kind).unwrap();
     cx.update(|app| {
         gpui_component::init(app);
         app.set_global(ThemeAdapter::new(appearance));
@@ -149,6 +149,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     visual.simulate_resize(size(length(1440.), length(900.)));
     crate::run_tests::wait(&mut cx, |_| {
         visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
             owner.update(cx, |view, cx| {
                 view.advance_agent_chat_scene(kind, window, cx)
             })
@@ -156,7 +157,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
             .iter()
             .all(|selector| visual.debug_bounds(selector).is_some())
     });
-    owner.read_with(&visual, |view, _| {
+    owner.read_with(&visual, |view, cx| {
         assert_eq!(view.server_trust(), Some(kind.requires_folder_trust()));
         assert!(view.scene_caret_held());
         if kind == AgentChatScene::Untrusted {
@@ -166,9 +167,27 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
             let (_, config) = view.agent_launch_config().unwrap();
             assert_eq!(config.executable, bin.join("claude"));
             assert_eq!(config.path, bin.as_os_str());
+        } else if matches!(kind, AgentChatScene::Busy | AgentChatScene::Sessions) {
+            let status = view.agent_chat_status().unwrap();
+            assert_eq!(status.working, 1);
+            let adapter = cx.global::<ThemeAdapter>();
+            assert_eq!(
+                status.tint(adapter),
+                crate::theme_adapter::color(adapter.theme.color.status_busy)
+            );
+            if kind == AgentChatScene::Sessions {
+                assert_eq!(
+                    view.agent_chat.active.conversation.session.status,
+                    crate::state::agent_chat::transcript::Status::ReadOnly
+                );
+            }
         }
     });
-    assert!(!bin.join("claude.pid").exists());
+    let pid = fs::read_to_string(bin.join("claude.pid")).ok();
+    assert_eq!(
+        pid.is_some(),
+        matches!(kind, AgentChatScene::Busy | AgentChatScene::Sessions)
+    );
     visual.run_until_parked();
     assert!(
         !text.rendered_home.load(Ordering::Relaxed),
@@ -180,6 +199,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
             .draw_duration_histogram
             .len()
     });
+    assert!(frames > 0);
     visual.executor().advance_clock(Duration::from_secs(2));
     visual.run_until_parked();
     assert_eq!(
@@ -189,6 +209,14 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
             .len()),
         frames
     );
+    assert_eq!(
+        visual.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "{name} scheduled another frame"
+    );
+    let exits = owner.update(&mut visual, |view, _| view.shutdown_agent_chats());
+    futures::executor::block_on(futures::future::join_all(exits));
+    cx.quit();
 }
 
 #[test]
@@ -227,6 +255,56 @@ fn untrusted_scene_reaches_idle_without_starting_an_agent() {
             AgentChatScene::Untrusted,
             appearance,
             &["agent-chat-untrusted"],
+        );
+    }
+}
+
+#[test]
+fn conversation_scene_reaches_idle() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-conversation",
+            AgentChatScene::Conversation,
+            appearance,
+            &[
+                "agent-chat-session-conversation",
+                "agent-chat-list",
+                "agent-chat-continue",
+            ],
+        );
+    }
+}
+
+#[test]
+fn busy_scene_reaches_idle_with_the_busy_status_item() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-busy",
+            AgentChatScene::Busy,
+            appearance,
+            &[
+                "agent-chat-row-1",
+                "agent-chat-working",
+                "agent-chat-stop",
+                "status-item-agent-chat",
+            ],
+        );
+    }
+}
+
+#[test]
+fn sessions_scene_reaches_idle_with_a_running_and_read_only_session() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-sessions",
+            AgentChatScene::Sessions,
+            appearance,
+            &[
+                "agent-chat-session-api-review",
+                "agent-chat-session-readme-examples",
+                "agent-chat-session-read-only",
+                "agent-chat-session-busy",
+            ],
         );
     }
 }

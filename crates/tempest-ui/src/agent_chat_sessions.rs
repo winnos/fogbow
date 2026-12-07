@@ -336,7 +336,12 @@ impl Foundation {
         .detach();
     }
 
-    fn select_agent_chat(&mut self, id: String, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_agent_chat(
+        &mut self,
+        id: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(scope) = self.agent_store_scope() else {
             return;
         };

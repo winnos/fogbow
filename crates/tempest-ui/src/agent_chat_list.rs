@@ -160,7 +160,6 @@ impl Conversation {
         true
     }
 
-    #[cfg(test)]
     pub(crate) fn settled(&self) -> bool {
         self.parse.is_none() && self.pending.is_empty()
     }

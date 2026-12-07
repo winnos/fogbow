@@ -66,6 +66,9 @@ fn scene_inventory_is_available_without_a_folder() {
         "agent-chat-empty\n",
         "agent-chat-not-installed\n",
         "agent-chat-untrusted\n",
+        "agent-chat-conversation\n",
+        "agent-chat-busy\n",
+        "agent-chat-sessions\n",
     )
     .as_bytes();
     assert!(output.stdout.ends_with(agent_chat_capture_scenes));

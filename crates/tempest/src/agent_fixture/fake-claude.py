@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import sys
 
-Path(sys.argv[0]).with_suffix(".pid").write_text(str(os.getpid()))
+_, script_flag, script, pid_flag, pid_file, *_ = sys.argv
+assert (script_flag, pid_flag) == ("--script", "--log")
+Path(pid_file).write_text(str(os.getpid()))
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("request", {}).get("subtype") == "initialize":
@@ -17,3 +19,6 @@ for line in sys.stdin:
                 "response": {},
             },
         }), flush=True)
+    elif message["type"] == "user":
+        for record in Path(script).read_text().splitlines():
+            print(record, flush=True)

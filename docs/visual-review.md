@@ -2367,3 +2367,9 @@ the passed icon on `greets_the_given_name`, and the failed icon on
 | `agent-chat-not-installed` | Squall Light | The install hint shows the Claude Code command and Copy. | pending-manager |
 | `agent-chat-untrusted` | Squall Dark | The disabled chat explains that the project is untrusted. | pending-manager |
 | `agent-chat-untrusted` | Squall Light | The disabled chat explains that the project is untrusted. | pending-manager |
+| `agent-chat-conversation` | Squall Dark | A saved conversation shows context chips, formatted Markdown, colored Rust and TypeScript fences, and completed read, run and edit cards. | pending-manager |
+| `agent-chat-conversation` | Squall Light | A saved conversation shows context chips, formatted Markdown, colored Rust and TypeScript fences, and completed read, run and edit cards. | pending-manager |
+| `agent-chat-busy` | Squall Dark | Partial text, the static Working row, Stop and the busy status-bar tint are visible. | pending-manager |
+| `agent-chat-busy` | Squall Light | Partial text, the static Working row, Stop and the busy status-bar tint are visible. | pending-manager |
+| `agent-chat-sessions` | Squall Dark | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |
+| `agent-chat-sessions` | Squall Light | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |

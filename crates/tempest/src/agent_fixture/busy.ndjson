@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}
+{"type":"assistant","message":{"id":"msg-fixture-0001","content":[{"type":"text","text":"I’ll start by checking how the Rust and TypeScript functions format the greeting."}]}}

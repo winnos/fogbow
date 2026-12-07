@@ -591,6 +591,40 @@ fn sigterm_reaps_a_running_prettier_process_group() {
 }
 
 #[test]
+fn sigterm_reaps_a_running_agent() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent-chat-sample");
+    let mut scene = Scene::start_fixture("agent-chat-busy", &sample);
+    scene.wait_ready();
+    let agent: libc::pid_t = fs::read_dir(&scene.runtime)
+        .unwrap()
+        .find_map(|entry| fs::read_to_string(entry.unwrap().path().join("bin/claude.pid")).ok())
+        .expect("running agent PID at ready")
+        .parse()
+        .unwrap();
+    scene.record_groups();
+    assert!(scene.groups.contains(&agent));
+    assert_eq!(unsafe { libc::kill(agent, 0) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while group_exists(agent) {
+        assert!(
+            Instant::now() < deadline,
+            "fake agent {agent} survived SIGTERM"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn breakpoint_scene_roots_outlive_the_ready_line() {
     let Some(mut scene) = Scene::start("gutter-breakpoint-kinds") else {
         return;

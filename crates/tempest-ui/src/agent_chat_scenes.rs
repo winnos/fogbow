@@ -1,11 +1,120 @@
-use std::path::Path;
+use std::{io, path::Path};
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
+use tempest_agent::{
+    event::{AgentEvent, ProposedEdit, ToolKind, ToolStatus, ToolSubject, TurnEnd},
+    preset::AgentId,
+};
 
 use crate::{
     foundation::Foundation,
-    state::{agent_chat_scenes::AgentChatScene, dock::ToolWindowId, settings},
+    state::{
+        agent_chat::{
+            store::Store,
+            transcript::{Session, Status},
+        },
+        agent_chat_scenes::AgentChatScene,
+        dock::ToolWindowId,
+        settings,
+    },
 };
+
+const CONVERSATION: &str = "conversation";
+const READ_ONLY: &str = "read-only";
+const API_REVIEW: &str = "api-review";
+
+pub fn seed_saved_agent_chat_scene(
+    directory: &Path,
+    root: &Path,
+    kind: AgentChatScene,
+) -> io::Result<()> {
+    match kind {
+        AgentChatScene::Conversation => {
+            let store = Store::open(directory, root)?;
+            let mut session = saved_session(
+                AgentId::Claude,
+                "How can we share the greeting between Rust and TypeScript?",
+                "## Share the greeting\n\n- Keep formatting in one function.\n- Pass a name to `greet`.\n\n```rust\nfn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n```\n\n```ts\nconst greeting = greet(\"World\");\n```",
+                vec!["src/lib.rs:L1–L3".into(), "src/main.ts".into()],
+            );
+            for (id, kind, title, subject, edit) in [
+                (
+                    "read",
+                    ToolKind::Read,
+                    "Read",
+                    Some(ToolSubject::Path("src/lib.rs".into())),
+                    None,
+                ),
+                ("run", ToolKind::Run, "cargo test", None, None),
+                (
+                    "edit",
+                    ToolKind::Edit,
+                    "Edit",
+                    None,
+                    Some(ProposedEdit {
+                        path: "src/lib.rs".into(),
+                        old_text: Some("format!(\"Hello!\")\n".into()),
+                        new_text: "format!(\"Hello, {name}!\")\n".into(),
+                    }),
+                ),
+            ] {
+                session.apply(AgentEvent::ToolCall {
+                    id: id.into(),
+                    kind,
+                    title: title.into(),
+                    subject,
+                    detail: None,
+                    edit,
+                });
+                session.apply(AgentEvent::ToolUpdate {
+                    id: id.into(),
+                    status: ToolStatus::Completed,
+                    detail: None,
+                    edit: None,
+                });
+            }
+            store.save(CONVERSATION, &session, 1, 1)
+        }
+        AgentChatScene::Sessions => {
+            let store = Store::open(directory, root)?;
+            let draft = saved_session(
+                AgentId::Claude,
+                "Review the Rust API",
+                "The API takes a name and returns a greeting.",
+                vec![],
+            );
+            store.save(API_REVIEW, &draft, 1, 1)?;
+            let examples = saved_session(
+                AgentId::Claude,
+                "Write examples for the README",
+                "Show the greeting with a name and with a blank input.",
+                vec!["README.md".into()],
+            );
+            store.save("readme-examples", &examples, 2, 2)?;
+            let mut archived = saved_session(
+                AgentId::Gemini,
+                "Summarize the TypeScript entry point",
+                "The TypeScript entry point exports the greeting formatter.",
+                vec![],
+            );
+            archived.can_load = false;
+            store.save(READ_ONLY, &archived, 3, 3)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn saved_session(agent: AgentId, prompt: &str, reply: &str, chips: Vec<String>) -> Session {
+    let mut session = Session::new(agent);
+    session.begin_turn(prompt.into(), chips);
+    session.apply(AgentEvent::SessionReady {
+        session_id: "sess-fixture-0001".into(),
+        can_load: true,
+    });
+    session.apply(AgentEvent::TextDelta(reply.into()));
+    session.apply(AgentEvent::TurnEnd(TurnEnd::EndTurn));
+    session
+}
 
 impl Foundation {
     pub fn prepare_agent_chat_scene_driver(&mut self, bin: &Path, cx: &mut Context<Self>) {
@@ -45,11 +154,72 @@ impl Foundation {
             }
             AgentChatScene::NotInstalled => self.agent_install_command().is_some(),
             AgentChatScene::Untrusted => self.agent_discovery_scope().is_none(),
+            AgentChatScene::Conversation => self.arrange_agent_chat_saved(CONVERSATION, window, cx),
+            AgentChatScene::Busy => self.arrange_agent_chat_turn("Update the greeting", window, cx),
+            AgentChatScene::Sessions => self.arrange_agent_chat_sessions(window, cx),
             _ => false,
         };
         if ready {
             self.hold_scene_caret(cx);
         }
         ready
+    }
+
+    fn arrange_agent_chat_saved(
+        &mut self,
+        id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.agent_chat.active.id == id {
+            return self.agent_chat.active.conversation.settled();
+        }
+        if !self.agent_chat.sessions.loading_selection() {
+            self.select_agent_chat(id.to_owned(), window, cx);
+        }
+        false
+    }
+
+    fn arrange_agent_chat_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.agent_chat.active.id == READ_ONLY {
+            return self.agent_chat.active.conversation.settled()
+                && self
+                    .agent_chat_status()
+                    .is_some_and(|status| status.working == 1);
+        }
+        if self.agent_chat.sessions.loading_selection()
+            || !self.arrange_agent_chat_saved(API_REVIEW, window, cx)
+        {
+            return false;
+        }
+        if self.agent_chat.active.needs_continue() {
+            self.continue_agent_chat(window, cx);
+            return false;
+        }
+        if self.arrange_agent_chat_turn("Update the greeting", window, cx) {
+            self.arrange_agent_chat_saved(READ_ONLY, window, cx);
+        }
+        false
+    }
+
+    fn arrange_agent_chat_turn(
+        &mut self,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let active = &self.agent_chat.active;
+        if active.conversation.session.status == Status::Working {
+            return active.started
+                && active.conversation.session.open_tail().is_some()
+                && active.conversation.settled();
+        }
+        if self.agent_launch_config().is_some() {
+            self.focus_agent_chat_composer(window, cx);
+            self.replace_text_in_range(None, prompt, window, cx);
+            self.send_agent_chat_prompt(window, cx);
+            self.hold_scene_caret(cx);
+        }
+        false
     }
 }
