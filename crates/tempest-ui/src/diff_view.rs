@@ -896,26 +896,7 @@ pub(crate) fn render_rows(
     .with_width_from_item(Some(ui.top(s.typography.code_md.line)))
     .size_full()
     .track_scroll(&scroll);
-    let scrollbar = |bar: Scrollbar| {
-        let track_size = length(s.metric.scrollbar_width);
-        let thumb_size = length(s.metric.scrollbar_width - s.metric.scrollbar_inset);
-        bar.mode(ScrollbarMode::Hover).styles(|styles| {
-            styles
-                .track(|style| {
-                    style
-                        .bg(no_fill())
-                        .border_color(no_fill())
-                        .width(track_size)
-                })
-                .thumb(|style| {
-                    style
-                        .inset(length(s.metric.scrollbar_inset))
-                        .radius(length(s.radius.full))
-                        .bg(color(c.scrollbar_thumb))
-                        .width(thumb_size)
-                })
-        })
-    };
+
     div()
         .id("diff-viewport")
         .debug_selector(|| "diff-viewport".into())
@@ -927,8 +908,14 @@ pub(crate) fn render_rows(
         .text_size(length(s.typography.code_md.size))
         .line_height(style.height)
         .child(list)
-        .child(scrollbar(Scrollbar::vertical(&scroll)))
-        .child(scrollbar(Scrollbar::horizontal(&horizontal)))
+        .child(diff_scrollbar(
+            Scrollbar::vertical(&scroll).mode(ScrollbarMode::Hover),
+            a,
+        ))
+        .child(diff_scrollbar(
+            Scrollbar::horizontal(&horizontal).mode(ScrollbarMode::Hover),
+            a,
+        ))
         .on_scroll(move |event, window, _| {
             let offset = event.delta.pixel_delta(style.height);
             if offset.x != Pixels::ZERO {
@@ -959,6 +946,29 @@ pub(crate) fn render_rows(
             )
         })
         .into_any_element()
+}
+
+pub(crate) fn diff_scrollbar(bar: Scrollbar, a: &ThemeAdapter) -> Scrollbar {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    let track_size = length(s.metric.scrollbar_width);
+    let thumb_size = length(s.metric.scrollbar_width - s.metric.scrollbar_inset);
+    bar.styles(|styles| {
+        styles
+            .track(|style| {
+                style
+                    .bg(no_fill())
+                    .border_color(no_fill())
+                    .width(track_size)
+            })
+            .thumb(|style| {
+                style
+                    .inset(length(s.metric.scrollbar_inset))
+                    .radius(length(s.radius.full))
+                    .bg(color(c.scrollbar_thumb))
+                    .width(thumb_size)
+            })
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1120,6 +1130,10 @@ impl RowStyle {
             self.unified_row(grid, row, text, x, None, None)
         };
         row.children(control).into_any_element()
+    }
+
+    pub(crate) fn preview_width(self, columns: usize) -> Pixels {
+        self.number_width * 2. + self.advance * columns as f32
     }
 
     pub(crate) fn preview_row(

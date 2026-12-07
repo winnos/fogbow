@@ -1994,6 +1994,64 @@ fn diff_scenario(after_permission: Vec<serde_json::Value>) -> serde_json::Value 
 }
 
 #[gpui::test]
+fn inline_edit_scrolls_to_the_end_and_buttons_keep_their_decisions(cx: &mut TestAppContext) {
+    use crate::theme_adapter::length;
+    use gpui::{Pixels, ScrollDelta, ScrollEvent, point};
+    use serde_json::json;
+
+    for accept in [true, false] {
+        let (project, owner, mut visual) = workbench(cx, Some(true));
+        let proposed = format!("{} END\n", "long line ".repeat(70));
+        let input = json!({"file_path":"{ROOT}/example.txt","content":proposed});
+        let reply = if accept {
+            json!({"behavior":"allow","updatedInput":input})
+        } else {
+            json!({"behavior":"deny","message":"User rejected this edit."})
+        };
+        let mut scenario = composer_start("edit");
+        scenario.extend([
+            claude_permission("edit", "Write", input),
+            claude_answer("edit", reply),
+        ]);
+        if accept {
+            scenario.push(json!({"write":{"path":"{ROOT}/example.txt","text":proposed}}));
+        }
+        scenario.extend([
+            json!({"send":{"type":"result","subtype":"success"}}),
+            json!({"hold":true}),
+        ]);
+        staged_claude(project.path(), &json!(scenario));
+        prompt_edit(cx, &mut visual);
+        wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+        let preview = visual.debug_bounds("agent-chat-card-diff-1").unwrap();
+        let text = visual.debug_bounds("commit-preview-text-0").unwrap();
+        assert!(text.right() > preview.right());
+        visual.simulate_event(ScrollEvent {
+            position: preview.center(),
+            delta: ScrollDelta::Pixels(point(-text.size.width, Pixels::ZERO)),
+            ..Default::default()
+        });
+        paint(&mut visual);
+        let scrolled = visual.debug_bounds("commit-preview-text-0").unwrap();
+        assert!(scrolled.left() < preview.left());
+        assert!((scrolled.right() - preview.right()).abs() <= length(1.));
+        click(&mut visual, "agent-chat-open-diff-1");
+        wait_for_agent_control(cx, &mut visual, "agent-chat-diff-accept-1");
+        let (button, outcome) = if accept {
+            ("agent-chat-accept-1", "agent-chat-diff-outcome-Accepted")
+        } else {
+            ("agent-chat-reject-1", "agent-chat-diff-outcome-Rejected")
+        };
+        click(&mut visual, button);
+        wait_for_agent_control(cx, &mut visual, outcome);
+        wait_for_agent_idle(cx, &owner);
+        let saved = std::fs::read_to_string(project.path().join("example.txt")).unwrap();
+        assert_eq!(saved, if accept { proposed.as_str() } else { "" });
+        reap_composer_agent(&owner, &mut visual);
+    }
+}
+
+#[gpui::test]
 fn an_edit_diff_opens_once_and_accept_in_the_tab_settles_the_card(cx: &mut TestAppContext) {
     use serde_json::json;
 

@@ -3,10 +3,12 @@
 use std::{borrow::Cow, sync::Arc};
 
 use gpui::{prelude::*, *};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use tempest_agent::event::{Decision, ToolKind, ToolStatus, ToolSubject};
 
 use crate::{
-    diff_view::RowStyle,
+    dialog::action_button,
+    diff_view::{RowStyle, diff_scrollbar},
     foundation::Foundation,
     state::{
         agent_chat::transcript::{CardStatus, Content, Item, RequestStatus},
@@ -20,11 +22,20 @@ pub(crate) const DIRTY_EDIT: &str = "Save or revert the file first";
 
 pub(crate) enum Preview {
     Loading { _task: Task<()> },
-    Ready(Vec<Result<Arc<DiffRows>, String>>),
+    Ready(Vec<ReadyDiff>),
+}
+
+pub(crate) struct ReadyDiff {
+    result: Result<Arc<DiffRows>, String>,
+    scroll: ScrollHandle,
 }
 
 impl Preview {
     pub(crate) fn result(&self, index: usize) -> Option<&Result<Arc<DiffRows>, String>> {
+        self.diff(index).map(|diff| &diff.result)
+    }
+
+    fn diff(&self, index: usize) -> Option<&ReadyDiff> {
         match self {
             Self::Loading { .. } => None,
             Self::Ready(diffs) => diffs.get(index),
@@ -87,6 +98,35 @@ pub(crate) fn decision_button(
         .child(label)
 }
 
+fn edit_button(
+    action: &'static str,
+    label: impl IntoElement,
+    row: usize,
+    enabled: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let primary = action == "accept";
+    let colors = &a.theme.color;
+    action_button((action, row), primary && enabled, a)
+        .flex_shrink_0()
+        .when(enabled, |button| {
+            button
+                .debug_selector(move || format!("agent-chat-{action}-{row}"))
+                .cursor_pointer()
+                .hover(|style| {
+                    style.bg(color(if primary {
+                        colors.accent_hover
+                    } else {
+                        colors.fill_hover
+                    }))
+                })
+        })
+        .when(!enabled, |button| {
+            button.text_color(color(colors.text_disabled))
+        })
+        .child(label)
+}
+
 fn inline_preview(preview: &Preview, row: usize, index: usize, a: &ThemeAdapter, cx: &App) -> Div {
     let body = div().debug_selector(move || {
         if index == 0 {
@@ -95,10 +135,12 @@ fn inline_preview(preview: &Preview, row: usize, index: usize, a: &ThemeAdapter,
             format!("agent-chat-card-diff-{row}-{index}")
         }
     });
-    let data = match preview.result(index) {
-        None => return body.child("Preparing diff…"),
-        Some(Err(reason)) => return body.child(reason.clone()),
-        Some(Ok(data)) => data,
+    let Some(diff) = preview.diff(index) else {
+        return body.child("Preparing diff…");
+    };
+    let data = match &diff.result {
+        Err(reason) => return body.child(reason.clone()),
+        Ok(data) => data,
     };
     let layout = data.layout(DiffMode::Unified);
     let Some(&first) = layout.changes.first() else {
@@ -108,9 +150,9 @@ fn inline_preview(preview: &Preview, row: usize, index: usize, a: &ThemeAdapter,
     let start = first.saturating_sub(3);
     let end = (start + INLINE_LINES).min(layout.rows.len());
     let style = RowStyle::new(data.line_count(), a, cx);
-    body.font_family(a.code_family())
-        .text_size(length(a.scales.typography.code_md.size))
-        .line_height(length(a.scales.typography.code_md.line))
+    let lines = div()
+        .w_full()
+        .min_w(style.preview_width(data.columns).ceil())
         .children((start..end).map(|index| {
             let line = layout.rows[index];
             let text = match (line.right, line.left) {
@@ -119,7 +161,27 @@ fn inline_preview(preview: &Preview, row: usize, index: usize, a: &ThemeAdapter,
                 _ => "",
             };
             style.preview_row(index, line, text, None)
-        }))
+        }));
+    let viewport = div()
+        .relative()
+        .child(
+            div()
+                .id(("agent-chat-inline-diff", index))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&diff.scroll)
+                .pb(length(a.scales.metric.scrollbar_width))
+                .child(lines),
+        )
+        .child(diff_scrollbar(
+            Scrollbar::horizontal(&diff.scroll).mode(ScrollbarMode::Always),
+            a,
+        ));
+    body.min_w(Pixels::ZERO)
+        .font_family(a.code_family())
+        .text_size(length(a.scales.typography.code_md.size))
+        .line_height(length(a.scales.typography.code_md.line))
+        .child(viewport)
         .when(
             layout.changes.last().is_some_and(|&last| last >= end)
                 || layout
@@ -254,6 +316,7 @@ impl Foundation {
                         .gap(length(a.scales.space.step_1))
                         .max_h(length(a.scales.metric.dock_height_default))
                         .overflow_y_scroll()
+                        .when(is_edit, |body| body.restrict_scroll_to_axis())
                         .px(length(a.scales.space.step_2))
                         .py(length(a.scales.space.step_1))
                         .children(detail.map(str::to_owned))
@@ -287,17 +350,21 @@ impl Foundation {
                                     .child(inline_preview(preview, row, index, a, cx))
                                     .when(matches!(preview.result(index), Some(Ok(_))), |file| {
                                         file.child(
-                                            decision_button("open-diff", "Open Diff", row, a)
-                                                .debug_selector(move || {
-                                                    format!("agent-chat-open-diff-{row}-{index}")
-                                                })
-                                                .on_click(cx.listener(
-                                                    move |view, _, window, cx| {
-                                                        view.open_agent_proposal(
-                                                            &chat_id, row, index, window, cx,
-                                                        );
-                                                    },
-                                                )),
+                                            div().flex().child(
+                                                edit_button("open-diff", "Open Diff", row, true, a)
+                                                    .debug_selector(move || {
+                                                        format!(
+                                                            "agent-chat-open-diff-{row}-{index}"
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |view, _, window, cx| {
+                                                            view.open_agent_proposal(
+                                                                &chat_id, row, index, window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
                                         )
                                     })
                             }))
@@ -321,8 +388,8 @@ impl Foundation {
             .when(
                 expanded && !grouped && matches!(preview.and_then(|p| p.result(0)), Some(Ok(_))),
                 |card| {
-                    card.child(div().px(length(a.scales.space.step_2)).child(
-                        decision_button("open-diff", "Open Diff", row, a).on_click(cx.listener(
+                    card.child(div().flex().px(length(a.scales.space.step_2)).child(
+                        edit_button("open-diff", "Open Diff", row, true, a).on_click(cx.listener(
                             move |view, _, window, cx| {
                                 view.open_agent_proposal(&open_chat, row, 0, window, cx);
                             },
@@ -355,7 +422,7 @@ impl Foundation {
         let ready = self.agent_chat.chat(&chat_id).is_some_and(|chat| {
             matches!(
                 chat.conversation.previews.get(&row),
-                Some(Preview::Ready(diffs)) if !diffs.is_empty() && diffs.iter().all(Result::is_ok)
+                Some(Preview::Ready(diffs)) if !diffs.is_empty() && diffs.iter().all(|diff| diff.result.is_ok())
             )
         });
         let in_diff = diff_index.is_some();
@@ -376,11 +443,16 @@ impl Foundation {
         };
         let reject = if in_diff { "diff-reject" } else { "reject" };
         let notice = if in_diff { "diff-dirty" } else { "dirty" };
+        let inline_edit = is_edit && !in_diff;
         let buttons = div()
             .flex()
+            .when(inline_edit, |el| el.flex_wrap())
             .items_center()
             .gap(length(a.scales.space.step_1))
-            .when(dirty, |el| {
+            .when(dirty && inline_edit, |el| {
+                el.child(edit_button(action, label.clone(), row, false, a))
+            })
+            .when(dirty && !inline_edit, |el| {
                 el.child(
                     div()
                         .px(length(a.scales.space.step_2))
@@ -394,25 +466,31 @@ impl Foundation {
                 let label = div()
                     .debug_selector(move || format!("agent-chat-{action}-label:{label_selector}"))
                     .child(label);
-                el.child(decision_button(action, label, row, a).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.decide_agent_chat_request(&chat_id, row, Decision::Allow, cx);
-                    },
-                )))
+                let button = if inline_edit {
+                    edit_button(action, label, row, true, a)
+                } else {
+                    decision_button(action, label, row, a)
+                };
+                el.child(button.on_click(cx.listener(move |view, _, _, cx| {
+                    view.decide_agent_chat_request(&chat_id, row, Decision::Allow, cx);
+                })))
             })
             .child(
-                decision_button(reject, "Reject", row, a).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.decide_agent_chat_request(
-                            &reject_chat,
-                            row,
-                            Decision::Deny {
-                                message: message.into(),
-                            },
-                            cx,
-                        );
-                    },
-                )),
+                (if inline_edit {
+                    edit_button(reject, "Reject", row, true, a)
+                } else {
+                    decision_button(reject, "Reject", row, a)
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.decide_agent_chat_request(
+                        &reject_chat,
+                        row,
+                        Decision::Deny {
+                            message: message.into(),
+                        },
+                        cx,
+                    );
+                })),
             );
         div()
             .flex()
@@ -513,7 +591,7 @@ impl Foundation {
                         edit.new_text.as_bytes(),
                     )
                 })
-                .collect()
+                .collect::<Vec<_>>()
         });
         let id = id.to_owned();
         let task = cx.spawn(async move |view, cx| {
@@ -524,7 +602,15 @@ impl Foundation {
                 };
                 let conversation = &mut chat.conversation;
                 if let Some(slot) = conversation.previews.get_mut(&row) {
-                    *slot = Preview::Ready(result);
+                    *slot = Preview::Ready(
+                        result
+                            .into_iter()
+                            .map(|result| ReadyDiff {
+                                result,
+                                scroll: ScrollHandle::new(),
+                            })
+                            .collect(),
+                    );
                     let index = row - conversation.session.dropped();
                     conversation.rows.remeasure_items(index..index + 1);
                     cx.notify();
