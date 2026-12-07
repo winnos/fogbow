@@ -256,7 +256,8 @@ impl Host {
             }
             Ok(rules)
         });
-        self.publish_rules(result.map_err(rule_load_error), updates);
+        let rules = result.map_err(|error| rule_load_error(&self.root, error));
+        self.publish_rules(rules, updates);
     }
 
     fn publish_rules(&mut self, rules: Result<Vec<Rule>, String>, updates: &mut Vec<Update>) {
@@ -281,7 +282,9 @@ impl Host {
                 return;
             }
             Input::Saved { path, modified } => {
-                if self.changes.is_none() && path != Path::new(CONFIG_PATH) {
+                if self.changes.is_none()
+                    && !fogbow_project::legacy::is_config_path(&path, CONFIG_PATH)
+                {
                     return;
                 }
                 if let Some(stamp) = self.stamp(&path).filter(|stamp| stamp.0 == modified) {
@@ -317,7 +320,7 @@ impl Host {
         if self.changes.is_none()
             && (matches!(&event, ProjectEvent::Rescan)
                 || matches!(&event, ProjectEvent::Changes(changes)
-                    if changes.iter().any(|change| change.path == Path::new(CONFIG_PATH))))
+                    if changes.iter().any(|change| fogbow_project::legacy::is_config_path(&change.path, CONFIG_PATH))))
         {
             self.discover(controls, updates);
         }
@@ -341,8 +344,12 @@ impl Host {
             WatcherEvent::RulesReloaded(result) => {
                 // The engine keeps its old rules after an invalid edit.
                 let rules = match result {
-                    Ok(_) => load_rules(&self.root, &self.trust).map_err(rule_load_error),
-                    Err(error) => Err(rule_load_error(WatchersError::Config(error.clone()))),
+                    Ok(_) => load_rules(&self.root, &self.trust)
+                        .map_err(|error| rule_load_error(&self.root, error)),
+                    Err(error) => Err(rule_load_error(
+                        &self.root,
+                        WatchersError::Config(error.clone()),
+                    )),
                 };
                 if matches!(result, Ok(0)) {
                     self.changes = None;
@@ -985,12 +992,19 @@ impl Foundation {
     }
 }
 
-fn rule_load_error(error: WatchersError) -> String {
+fn rule_load_error(root: &Path, error: WatchersError) -> String {
     match error {
-        WatchersError::Config(error) => format!(
-            "{CONFIG_PATH}:{}:{}: {}",
-            error.line, error.column, error.message,
-        ),
+        WatchersError::Config(error) => {
+            let path = Path::new(&error.file);
+            let file = path.strip_prefix(root).unwrap_or(path);
+            format!(
+                "{}:{}:{}: {}",
+                file.display(),
+                error.line,
+                error.column,
+                error.message
+            )
+        }
         error => error.to_string(),
     }
 }

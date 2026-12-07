@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use fogbow_project::ProjectChange;
+use fogbow_project::{
+    ProjectChange,
+    legacy::{config_file, is_config_path},
+};
 use fogbow_scopes::{BuiltIn, CONFIG_PATH, Membership, ScopeFile, ScopeRef, ScopesError};
 use gpui::{AppContext, Context, Task};
 
@@ -47,10 +50,11 @@ impl Foundation {
         changes: &[ProjectChange],
         cx: &mut Context<Self>,
     ) {
-        if changes
-            .iter()
-            .any(|change| Path::new(CONFIG_PATH).starts_with(&change.path))
-        {
+        if changes.iter().any(|change| {
+            change.path.as_os_str().is_empty()
+                || is_config_path(&change.path, CONFIG_PATH)
+                || is_config_path(&change.path.join("scopes.json"), CONFIG_PATH)
+        }) {
             self.load_scopes(cx);
         }
     }
@@ -60,9 +64,9 @@ impl Foundation {
             .canonical_file_operation_root
             .as_ref()
             .is_some_and(|root| {
-                let config = root.join(CONFIG_PATH);
-                path == config
-                    || config
+                path.strip_prefix(root)
+                    .is_ok_and(|relative| is_config_path(relative, CONFIG_PATH))
+                    || config_file(root, CONFIG_PATH)
                         .canonicalize()
                         .is_ok_and(|canonical| path == canonical)
             })

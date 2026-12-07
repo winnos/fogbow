@@ -7,6 +7,7 @@ use std::{
 
 use fogbow_project::{
     jsonc::{self, ConfigError, Ranged, Value},
+    legacy::config_file,
     read_bounded, resolve_path,
 };
 
@@ -53,6 +54,7 @@ impl std::error::Error for ScopesError {
 
 #[derive(Debug)]
 pub struct ScopeFile {
+    pub(crate) path: PathBuf,
     pub(crate) source: Option<String>,
     pub(crate) scopes: Vec<LoadedScope>,
 }
@@ -61,13 +63,19 @@ impl ScopeFile {
     /// Read the project's scopes. A missing file is an empty list.
     pub fn load(root: &Path) -> Result<Self, ScopesError> {
         let root = root.canonicalize().map_err(ScopesError::Io)?;
-        let path = configuration_path(&root)?;
-        let source = read_source(&path)?;
+        let path = config_file(&root, CONFIG_PATH);
+        let source = read_source(&configuration_path(&root, &path)?)?;
         let scopes = match &source {
-            Some(source) => parse_scopes(source).map_err(ScopesError::Config)?,
+            Some(source) => {
+                parse_scopes(&config_label(&root, &path), source).map_err(ScopesError::Config)?
+            }
             None => Vec::new(),
         };
-        Ok(Self { source, scopes })
+        Ok(Self {
+            path,
+            source,
+            scopes,
+        })
     }
 
     pub fn scopes(&self) -> &[LoadedScope] {
@@ -75,8 +83,11 @@ impl ScopeFile {
     }
 }
 
-pub(crate) fn configuration_path(root: &Path) -> Result<PathBuf, ScopesError> {
-    let path = root.join(CONFIG_PATH);
+pub(crate) fn config_label<'a>(root: &Path, path: &'a Path) -> std::borrow::Cow<'a, str> {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy()
+}
+
+pub(crate) fn configuration_path(root: &Path, path: &Path) -> Result<PathBuf, ScopesError> {
     let parent = path.parent().expect("scopes configuration directory");
     let directory = resolve_path(parent).map_err(ScopesError::Io)?;
     let file = directory.join(path.file_name().expect("scopes configuration file"));
@@ -102,17 +113,18 @@ pub(crate) fn read_source(path: &Path) -> Result<Option<String>, ScopesError> {
     }
 }
 
-pub(crate) fn parse_scopes(source: &str) -> Result<Vec<LoadedScope>, ConfigError> {
-    Config { source }.parse()
+pub(crate) fn parse_scopes(file: &str, source: &str) -> Result<Vec<LoadedScope>, ConfigError> {
+    Config { file, source }.parse()
 }
 
 struct Config<'a> {
+    file: &'a str,
     source: &'a str,
 }
 
 impl Config<'_> {
     fn parse(&self) -> Result<Vec<LoadedScope>, ConfigError> {
-        let value = jsonc::parse(CONFIG_PATH, self.source)?;
+        let value = jsonc::parse(self.file, self.source)?;
         let object = value
             .as_object()
             .ok_or_else(|| self.error(&value, "Expected a scopes configuration object"))?;
@@ -186,6 +198,6 @@ impl Config<'_> {
     }
 
     fn error(&self, at: &impl Ranged, message: impl Into<String>) -> ConfigError {
-        ConfigError::at(CONFIG_PATH, self.source, at.start(), message)
+        ConfigError::at(self.file, self.source, at.start(), message)
     }
 }

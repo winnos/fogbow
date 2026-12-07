@@ -39,3 +39,6 @@ impl Project {
         self.load().resolve(&self.root.join(file)).unwrap()
     }
 }
+
+#[path = "langlevel/legacy_config.rs"]
+mod legacy_config;

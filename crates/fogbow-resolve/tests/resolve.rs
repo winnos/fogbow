@@ -84,3 +84,6 @@ mod table;
 
 #[path = "resolve/reverse.rs"]
 mod reverse;
+
+#[path = "resolve/legacy_config.rs"]
+mod legacy_config;

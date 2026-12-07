@@ -43,3 +43,6 @@ impl Project {
         self.root.parent().unwrap()
     }
 }
+
+#[path = "frameworks/legacy_config.rs"]
+mod legacy_config;

@@ -30,3 +30,6 @@ mod cargo;
 #[cfg(unix)]
 #[path = "run/python.rs"]
 mod python;
+
+#[path = "run/legacy_config.rs"]
+mod legacy_config;

@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, fmt, io, path::Path};
+use std::{
+    collections::BTreeSet,
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -25,20 +29,39 @@ pub enum DisabledReason {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequiredError {
-    Unreadable(io::ErrorKind),
-    Parse { line: usize, column: usize },
-    BadId { index: usize, text: String },
+    Unreadable {
+        file: PathBuf,
+        kind: io::ErrorKind,
+    },
+    Parse {
+        file: PathBuf,
+        line: usize,
+        column: usize,
+    },
+    BadId {
+        file: PathBuf,
+        index: usize,
+        text: String,
+    },
 }
 
 impl fmt::Display for RequiredError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreadable(kind) => write!(f, "Cannot read {REQUIRED_FILE}: {kind}"),
-            Self::Parse { line, column } => {
-                write!(f, "Invalid {REQUIRED_FILE} at line {line}, column {column}")
+            Self::Unreadable { file, kind } => write!(f, "Cannot read {}: {kind}", file.display()),
+            Self::Parse { file, line, column } => {
+                write!(
+                    f,
+                    "Invalid {} at line {line}, column {column}",
+                    file.display()
+                )
             }
-            Self::BadId { index, text } => {
-                write!(f, "Invalid plugin id at required[{index}]: {text:?}")
+            Self::BadId { file, index, text } => {
+                write!(
+                    f,
+                    "Invalid plugin id in {} at required[{index}]: {text:?}",
+                    file.display()
+                )
             }
         }
     }
@@ -55,11 +78,20 @@ enum RequiredFile {
 
 /// Compare the project's required IDs with an existing registry, in file order.
 pub fn suggestions(project_root: &Path, registry: &Registry) -> (Vec<Notice>, Vec<RequiredError>) {
-    let path = project_root.join(REQUIRED_FILE);
+    let path = fogbow_project::legacy::config_file(project_root, REQUIRED_FILE);
+    let file = path.strip_prefix(project_root).unwrap_or(&path).to_owned();
     let bytes = match read_json(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (vec![], vec![]),
-        Err(error) => return (vec![], vec![RequiredError::Unreadable(error.kind())]),
+        Err(error) => {
+            return (
+                vec![],
+                vec![RequiredError::Unreadable {
+                    file,
+                    kind: error.kind(),
+                }],
+            );
+        }
     };
     let required = match serde_json::from_slice(&bytes) {
         Ok(RequiredFile::Required(required)) => required,
@@ -67,6 +99,7 @@ pub fn suggestions(project_root: &Path, registry: &Registry) -> (Vec<Notice>, Ve
             return (
                 vec![],
                 vec![RequiredError::Parse {
+                    file,
                     line: error.line(),
                     column: error.column(),
                 }],
@@ -79,7 +112,11 @@ pub fn suggestions(project_root: &Path, registry: &Registry) -> (Vec<Notice>, Ve
     let mut errors = Vec::new();
     for (index, text) in required.into_iter().enumerate() {
         let Some(id) = PluginId::parse(&text) else {
-            errors.push(RequiredError::BadId { index, text });
+            errors.push(RequiredError::BadId {
+                file: file.clone(),
+                index,
+                text,
+            });
             continue;
         };
         if !seen.insert(id.clone()) {

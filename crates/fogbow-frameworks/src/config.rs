@@ -2,6 +2,7 @@ use std::{io, path::Path};
 
 use fogbow_project::{
     jsonc::{self, ConfigError, Ranged, Value},
+    legacy::config_file,
     read_bounded, resolve_path,
 };
 use globset::{Candidate, GlobBuilder, GlobSet};
@@ -17,7 +18,7 @@ pub(crate) struct Rule {
 }
 
 pub(crate) fn read(root: &Path) -> Result<Vec<Rule>, FrameworksError> {
-    let path = root.join(CONFIG_PATH);
+    let path = config_file(root, CONFIG_PATH);
     let canonical = resolve_path(&path).map_err(FrameworksError::Io)?;
     if !canonical.starts_with(root) {
         return Err(FrameworksError::OutsideProject);

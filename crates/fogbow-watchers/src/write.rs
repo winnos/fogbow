@@ -1,9 +1,14 @@
 //! Edit JSONC by source range so unrelated rules and their comments stay in place.
-use std::{fs, io, ops::Range, path::Path};
+use std::{
+    fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use fogbow_project::{
     TrustStore, atomic,
     jsonc::{self, Ranged},
+    legacy::{check_config_write, config_file},
 };
 
 use crate::{
@@ -13,23 +18,34 @@ use crate::{
 };
 
 pub struct RuleFile {
+    path: PathBuf,
     source: Option<String>,
     rules: Vec<Rule>,
 }
 
 impl RuleFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
 
     /// Reading configuration for display never loads or executes a tool.
     pub fn load(root: &Path) -> Result<Self, WatchersError> {
-        let source = read_source(&root.join(CONFIG_PATH))?;
+        let relative = config_file(root, CONFIG_PATH);
+        let path = relative.strip_prefix(root).unwrap_or(&relative).to_owned();
+        let source = read_source(&relative)?;
         let rules = source
             .as_deref()
-            .map_or_else(|| Ok(Vec::new()), |source| parse_rules(CONFIG_PATH, source))
+            .map_or_else(
+                || Ok(Vec::new()),
+                |source| parse_rules(&path.to_string_lossy(), source),
+            )
             .map_err(WatchersError::Config)?;
         Ok(Self {
+            path,
             source,
             rules: rules.into_iter().map(|entry| entry.rule).collect(),
         })
@@ -80,16 +96,20 @@ pub fn save_rules(
             "Could not preserve watcher rules",
         )));
     }
-    if read_source(&path)? != loaded.source {
-        return Err(io_error(io::Error::other(
-            "The watcher configuration changed on disk. Reopen Settings to load it again.",
-        )));
+    let current = config_file(&root, CONFIG_PATH);
+    if current != root.join(&loaded.path) || read_source(&current)? != loaded.source {
+        return Err(io_error(io::Error::other(format!(
+            "{} changed on disk. Reopen Settings to load it again.",
+            loaded.path.display(),
+        ))));
     }
-    if loaded.source.as_deref() != Some(&source) {
+    if current != path || loaded.source.as_deref() != Some(&source) {
+        check_config_write(&root, parent).map_err(io_error)?;
         fs::create_dir_all(parent).map_err(io_error)?;
         atomic::write(&path, source.as_bytes()).map_err(io_error)?;
     }
     Ok(RuleFile {
+        path: CONFIG_PATH.into(),
         source: Some(source),
         rules: expected,
     })
@@ -104,7 +124,7 @@ fn edit(loaded: &RuleFile, rules: &[(Option<usize>, Rule)]) -> io::Result<String
         .source
         .as_deref()
         .unwrap_or("{\n  \"watchers\": [\n  ]\n}\n");
-    let ast = jsonc::parse(CONFIG_PATH, source).expect("loaded watcher file");
+    let ast = jsonc::parse(&loaded.path.to_string_lossy(), source).expect("loaded watcher file");
     let array = ast
         .as_object()
         .unwrap()

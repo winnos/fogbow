@@ -7,6 +7,7 @@ use std::{
 use fogbow_project::{
     atomic,
     jsonc::{self, ConfigError, Ranged, Value},
+    legacy::{CONFIG_DIR, check_config_write, config_file},
 };
 use serde::Serialize;
 
@@ -142,15 +143,25 @@ pub fn load_configurations(
 }
 
 /// The exact bytes observed during a successful configuration load.
-pub struct ConfigurationFile(Option<Vec<u8>>);
+pub struct ConfigurationFile {
+    path: PathBuf,
+    bytes: Option<Vec<u8>>,
+}
 
 impl ConfigurationFile {
     pub fn load(project_root: &Path) -> Result<(Vec<RunConfiguration>, Self), ConfigurationsError> {
         let root = project_root.canonicalize()?;
-        let path = root.join(CONFIG_PATH);
-        let bytes = read_configuration_file(&confined(&root, &path)?)?;
+        let path = config_file(&root, CONFIG_PATH);
+        let bytes = confined(&root, &path)
+            .and_then(|target| read_configuration_file(&target))
+            .map_err(|error| match error {
+                ConfigurationsError::Io(error) => {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display())).into()
+                }
+                error => error,
+            })?;
         let Some(source) = bytes.as_deref() else {
-            return Ok((Vec::new(), Self(bytes)));
+            return Ok((Vec::new(), Self { path, bytes }));
         };
         let file = path.to_string_lossy();
         let source = std::str::from_utf8(source).map_err(|error| {
@@ -164,7 +175,7 @@ impl ConfigurationFile {
         }
         .parse(&root)
         .map_err(ConfigurationsError::Config)?;
-        Ok((configurations, Self(bytes)))
+        Ok((configurations, Self { path, bytes }))
     }
 
     /// Save only when the current file still matches the loaded bytes.
@@ -173,8 +184,7 @@ impl ConfigurationFile {
         project_root: &Path,
         configurations: &[RunConfiguration],
     ) -> Result<(), ConfigurationsError> {
-        let bytes = write_configurations(project_root, configurations, Some(self))?;
-        self.0 = Some(bytes);
+        *self = write_configurations(project_root, configurations, Some(self))?;
         Ok(())
     }
 }
@@ -199,11 +209,13 @@ fn write_configurations(
     project_root: &Path,
     configurations: &[RunConfiguration],
     expected: Option<&ConfigurationFile>,
-) -> Result<Vec<u8>, ConfigurationsError> {
+) -> Result<ConfigurationFile, ConfigurationsError> {
     let root = project_root.canonicalize()?;
     let path = root.join(CONFIG_PATH);
-    let directory = confined(&root, &root.join(".fogbow"))?;
+    let directory = confined(&root, &root.join(CONFIG_DIR))?;
     let destination = confined(&root, &path)?;
+    check_config_write(&root, &directory)?;
+    check_config_write(&root, &destination)?;
     let file = path.to_string_lossy();
     let invalid = |message| ConfigurationsError::Config(ConfigError::at(&file, "", 0, message));
     let mut names = HashSet::new();
@@ -298,21 +310,31 @@ fn write_configurations(
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(invalid("Configuration exceeds 1 MiB"));
     }
-    fs::create_dir_all(directory)?;
+    fs::create_dir_all(&directory)?;
+    let lock = fs::File::open(directory)?;
+    lock.lock()?;
+    if let Some(expected) = expected {
+        let current = config_file(&root, CONFIG_PATH);
+        if current != expected.path
+            || read_configuration_file(&confined(&root, &current)?)? != expected.bytes
+        {
+            let file = expected.path.strip_prefix(&root).unwrap_or(&expected.path);
+            return Err(io::Error::other(format!(
+                "{} changed on disk. Reopen Run Configurations before saving.",
+                file.display(),
+            ))
+            .into());
+        }
+    }
     let parent = destination
         .parent()
         .ok_or_else(|| io::Error::other("Missing configuration parent directory"))?;
     fs::create_dir_all(parent)?;
-    if let Some(expected) = expected
-        && read_configuration_file(&destination)? != expected.0
-    {
-        return Err(io::Error::other(
-            ".fogbow/run.json changed on disk. Reopen Run Configurations before saving.",
-        )
-        .into());
-    }
     atomic::write(&destination, &bytes)?;
-    Ok(bytes)
+    Ok(ConfigurationFile {
+        path,
+        bytes: Some(bytes),
+    })
 }
 
 struct Config<'a> {

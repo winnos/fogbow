@@ -81,7 +81,7 @@ pub(crate) fn read(root: &Path, trust_dir: &Path) -> Result<Vec<CompiledRule>, W
     if !TrustStore::load(trust_dir).is_trusted(root) {
         return Err(WatchersError::Untrusted);
     }
-    let path = root.join(CONFIG_PATH);
+    let path = fogbow_project::legacy::config_file(root, CONFIG_PATH);
     let Some(source) = read_source(&path)? else {
         return Ok(Vec::new());
     };

@@ -1179,7 +1179,7 @@ mod selector {
         );
         assert_eq!(
             save.disabled_reason,
-            Some("Fix .fogbow/run.json and reopen Run Configurations.")
+            Some("Fix the run configuration file and reopen Run Configurations.")
         );
     }
 

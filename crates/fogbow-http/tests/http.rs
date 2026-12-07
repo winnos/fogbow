@@ -25,3 +25,6 @@ mod support;
 mod timeout;
 #[path = "http/tls.rs"]
 mod tls;
+
+#[path = "http/legacy_config.rs"]
+mod legacy_config;

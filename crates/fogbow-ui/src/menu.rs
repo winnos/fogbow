@@ -644,6 +644,7 @@ impl Foundation {
         rows.push(edit);
         let mut save = Row::action(ActionId::SaveConfiguration, &context, true);
         save.disabled_reason = self.run_configs.load_error.as_ref().map(|_| FIX_RUN_CONFIG);
+        save.disabled_reason_detail = self.run_configs.load_error.clone();
         rows.push(save);
         let selected = self.run_configs.selected.map(|choice| match choice {
             Selection::Saved(index) => index,

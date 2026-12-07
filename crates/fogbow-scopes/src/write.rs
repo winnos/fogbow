@@ -4,11 +4,14 @@ use std::{fs, io, ops::Range, path::Path};
 use fogbow_project::{
     atomic,
     jsonc::{self, Ranged},
+    legacy::{check_config_write, config_file},
 };
 
 use crate::{
     Scope, ScopeFile, ScopesError,
-    config::{CONFIG_PATH, MAX_CONFIG_BYTES, configuration_path, parse_scopes, read_source},
+    config::{
+        CONFIG_PATH, MAX_CONFIG_BYTES, config_label, configuration_path, parse_scopes, read_source,
+    },
 };
 
 /// Keep original indices in order. Omit removed scopes and append new ones.
@@ -29,14 +32,16 @@ pub fn save_scopes(
         }
         Err(fs::TryLockError::Error(error)) => return Err(io_error(error)),
     }
-    let path = configuration_path(&root)?;
-    let source = edit(loaded, scopes).map_err(io_error)?;
+    let destination = root.join(CONFIG_PATH);
+    let path = configuration_path(&root, &destination)?;
+    let label = config_label(&root, &loaded.path);
+    let source = edit(loaded, scopes, &label).map_err(io_error)?;
     if source.len() > MAX_CONFIG_BYTES {
         return Err(io_error(io::Error::other(
             "Scopes configuration is too large (maximum 1 MiB)",
         )));
     }
-    let parsed = parse_scopes(&source).map_err(ScopesError::Config)?;
+    let parsed = parse_scopes(CONFIG_PATH, &source).map_err(ScopesError::Config)?;
     if !parsed
         .iter()
         .map(|entry| &entry.scope)
@@ -44,17 +49,22 @@ pub fn save_scopes(
     {
         return Err(io_error(io::Error::other("Could not preserve scopes")));
     }
-    if read_source(&path)? != loaded.source {
-        return Err(io_error(io::Error::other(
-            "Scopes changed on disk. Reopen Settings to load them again.",
-        )));
+    let current = config_file(&root, CONFIG_PATH);
+    if current != loaded.path
+        || read_source(&configuration_path(&root, &current)?)? != loaded.source
+    {
+        return Err(io_error(io::Error::other(format!(
+            "{label} changed on disk. Reopen Settings to load scopes again."
+        ))));
     }
-    if loaded.source.as_deref() != Some(&source) {
+    if current != destination || loaded.source.as_deref() != Some(&source) {
         let parent = path.parent().expect("scopes configuration directory");
+        check_config_write(&root, parent).map_err(io_error)?;
         fs::create_dir_all(parent).map_err(io_error)?;
         atomic::write(&path, source.as_bytes()).map_err(io_error)?;
     }
     Ok(ScopeFile {
+        path: destination,
         source: Some(source),
         scopes: parsed,
     })
@@ -62,12 +72,12 @@ pub fn save_scopes(
 
 type Patch = (Range<usize>, String);
 
-fn edit(loaded: &ScopeFile, scopes: &[(Option<usize>, Scope)]) -> io::Result<String> {
+fn edit(loaded: &ScopeFile, scopes: &[(Option<usize>, Scope)], file: &str) -> io::Result<String> {
     let source = loaded
         .source
         .as_deref()
         .unwrap_or("{\n  \"scopes\": [\n  ]\n}\n");
-    let ast = jsonc::parse(CONFIG_PATH, source).expect("loaded scopes file");
+    let ast = jsonc::parse(file, source).expect("loaded scopes file");
     let array = ast.as_object().unwrap().properties[0]
         .value
         .as_array()

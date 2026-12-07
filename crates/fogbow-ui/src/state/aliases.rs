@@ -57,7 +57,7 @@ impl AliasCache {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
             let absolute = root.join(path);
-            path.ends_with(".fogbow/resolve.json")
+            fogbow_project::legacy::is_config_path(path, ".fogbow/resolve.json")
                 || name == "jsconfig.json"
                 || name.starts_with("tsconfig") && name.ends_with(".json")
                 || name.starts_with("vite.config.")

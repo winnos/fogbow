@@ -652,6 +652,8 @@ mod settings_watchers;
 #[cfg(test)]
 mod settings_watchers_tests;
 
+#[cfg(test)]
+mod legacy_config_tests;
 mod scope_picker;
 #[cfg(test)]
 mod scope_picker_tests;

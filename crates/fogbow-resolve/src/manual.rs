@@ -6,6 +6,7 @@ use std::{
 use fogbow_project::{
     TrustStore, atomic,
     jsonc::{self, ConfigError, Ranged},
+    legacy,
 };
 
 use crate::{
@@ -48,33 +49,35 @@ pub fn manual_selection(root: &Path, trust: &TrustStore) -> Result<ManualConfig,
 }
 
 fn read_selection(root: &Path) -> Result<ManualConfig, ResolveError> {
-    let Some(input) = config_path(root)? else {
+    let path = legacy::config_file(root, CONFIG);
+    let label = config_label(root, &path);
+    let Some(input) = config_path(root, &path, &label)? else {
         return Ok(ManualConfig::default());
     };
     let source = read_config(&input)?;
-    let json = parse(&source)?;
+    let json = parse(&label, &source)?;
     let relative = json
         .as_object()
         .and_then(|object| object.get_string(KEY))
         .map(|string| PathBuf::from(string.value.as_ref()));
     Ok(ManualConfig {
         relative,
-        input: Some(root.join(CONFIG)),
+        input: Some(path),
     })
 }
 
-fn config_path(root: &Path) -> Result<Option<PathBuf>, ResolveError> {
-    let path = root.join(CONFIG);
-    if let Some(file) = config_file(root, &path)? {
+fn config_label<'a>(root: &Path, path: &'a Path) -> std::borrow::Cow<'a, str> {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy()
+}
+
+fn config_path(root: &Path, path: &Path, label: &str) -> Result<Option<PathBuf>, ResolveError> {
+    if let Some(file) = config_file(root, path)? {
         return Ok(Some(file));
     }
-    match fs::symlink_metadata(&path) {
+    match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(ResolveError::Io(error)),
-        Ok(_) => Err(invalid(
-            CONFIG,
-            "Expected a regular file inside the project",
-        )),
+        Ok(_) => Err(invalid(label, "Expected a regular file inside the project")),
     }
 }
 
@@ -108,10 +111,10 @@ fn validate(root: &Path, path: &Path) -> Result<PathBuf, ResolveError> {
     Ok(path.components().collect())
 }
 
-fn parse(source: &str) -> Result<jsonc::Value<'_>, ResolveError> {
-    let value = jsonc::parse(CONFIG, source).map_err(ResolveError::Config)?;
+fn parse<'a>(file: &str, source: &'a str) -> Result<jsonc::Value<'a>, ResolveError> {
+    let value = jsonc::parse(file, source).map_err(ResolveError::Config)?;
     let error =
-        |offset, message| ResolveError::Config(ConfigError::at(CONFIG, source, offset, message));
+        |offset, message| ResolveError::Config(ConfigError::at(file, source, offset, message));
     let object = value
         .as_object()
         .ok_or_else(|| error(value.range().start, "Expected a configuration object"))?;
@@ -143,7 +146,9 @@ pub fn write_manual_config(
         .map(|path| validate(&root, path))
         .transpose()?
         .map(|path| serde_json::Value::String(path.to_string_lossy().into_owned()).to_string());
-    let input = config_path(&root)?;
+    let path = legacy::config_file(&root, CONFIG);
+    let label = config_label(&root, &path);
+    let input = config_path(&root, &path, &label)?;
     if input.is_none() && value.is_none() {
         return Ok(());
     }
@@ -152,7 +157,7 @@ pub fn write_manual_config(
         .map(read_config)
         .transpose()?
         .unwrap_or_else(|| "{\n}\n".into());
-    let json = parse(&source)?;
+    let json = parse(&label, &source)?;
     let object = json.as_object().expect("validated config object");
     let edited = match (object.get(KEY), value) {
         (Some(property), Some(value)) => {
@@ -182,9 +187,10 @@ pub fn write_manual_config(
         }
         (None, None) => return Ok(()),
     };
-    parse(&edited)?;
+    parse(CONFIG, &edited)?;
     let path = root.join(CONFIG);
     let parent = path.parent().expect("configuration directory");
+    legacy::check_config_write(&root, parent).map_err(ResolveError::Io)?;
     fs::create_dir_all(parent).map_err(ResolveError::Io)?;
     if !parent
         .canonicalize()

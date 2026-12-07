@@ -26,3 +26,6 @@ mod support;
 #[cfg(unix)]
 #[path = "plugins/teardown.rs"]
 mod teardown;
+
+#[path = "plugins/legacy_config.rs"]
+mod legacy_config;

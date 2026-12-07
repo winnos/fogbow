@@ -314,6 +314,7 @@ impl JsonDialect {
 }
 
 // Match the first rule. A directory pattern refers to the immediate parent.
+const LEGACY_CONFIG_DIR: &str = ".tempest";
 const JSON_FILENAME_OVERRIDES: &[(&str, JsonDialect)] = &[
     (".fogbow/run.json", JsonDialect::Jsonc),
     ("tsconfig.json", JsonDialect::Jsonc),
@@ -340,7 +341,13 @@ fn json_filename_override(path: &Path) -> Option<JsonDialect> {
         return None;
     }
     let name = path.file_name()?.to_str()?;
-    let parent = path.parent().and_then(Path::file_name);
+    let parent = path.parent().and_then(Path::file_name).map(|parent| {
+        if parent == LEGACY_CONFIG_DIR {
+            std::ffi::OsStr::new(".fogbow")
+        } else {
+            parent
+        }
+    });
     JSON_FILENAME_OVERRIDES
         .iter()
         .find_map(|&(pattern, dialect)| {

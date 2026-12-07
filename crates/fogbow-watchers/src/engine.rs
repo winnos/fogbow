@@ -314,7 +314,7 @@ impl Engine {
         };
         if changes
             .iter()
-            .any(|change| change.path == Path::new(CONFIG_PATH))
+            .any(|change| fogbow_project::legacy::is_config_path(&change.path, CONFIG_PATH))
         {
             self.reload(stopped);
         }
@@ -358,7 +358,9 @@ impl Engine {
             }
             Err(WatchersError::Config(error)) => Err(error),
             Err(error) => Err(ConfigError {
-                file: self.root.join(CONFIG_PATH).to_string_lossy().into_owned(),
+                file: fogbow_project::legacy::config_file(&self.root, CONFIG_PATH)
+                    .to_string_lossy()
+                    .into_owned(),
                 line: 1,
                 column: 1,
                 message: error.to_string(),

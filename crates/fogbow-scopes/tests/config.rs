@@ -234,7 +234,7 @@ fn a_stale_load_is_refused() {
         save_scopes(project.path(), &loaded, &[(None, scope("Local", "src/**"))]).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Scopes changed on disk. Reopen Settings to load them again.",
+        ".fogbow/scopes.json changed on disk. Reopen Settings to load scopes again.",
     );
     assert_eq!(
         fs::read_to_string(project.path().join(CONFIG_PATH)).unwrap(),

@@ -103,7 +103,10 @@ impl Environments {
             .join("http")
             .join(key)
             .join("http-env.private.json");
-        let shared = read(&root.join(".fogbow/http-env.json"), false)?;
+        let shared = read(
+            &fogbow_project::legacy::config_file(&root, "http-env.json"),
+            false,
+        )?;
         let private = read(&private_path, true)?;
         Ok(Self {
             shared,

@@ -6,6 +6,7 @@ use std::{
 };
 
 use fogbow_project::jsonc::{self, ConfigError, Ranged, Value};
+use fogbow_project::legacy::config_file;
 
 use crate::{CONFIG_PATH, LangLevelError, Level};
 
@@ -18,7 +19,7 @@ pub(crate) struct Settings {
 }
 
 pub(crate) fn read(root: &Path) -> Result<Settings, LangLevelError> {
-    let path = root.join(CONFIG_PATH);
+    let path = config_file(root, CONFIG_PATH);
     let canonical = confined_path(root, &path)?;
     let metadata = match canonical.metadata() {
         Ok(metadata) => metadata,

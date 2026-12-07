@@ -94,10 +94,9 @@ impl Foundation {
                     .file_name()
                     .is_some_and(|name| name == "angular.json")
             });
-            let detection_changed = event
-                .0
-                .iter()
-                .any(|change| change.path == Path::new(fogbow_frameworks::CONFIG_PATH));
+            let detection_changed = event.0.iter().any(|change| {
+                fogbow_project::legacy::is_config_path(&change.path, fogbow_frameworks::CONFIG_PATH)
+            });
             if detection_changed {
                 this.invalidate_angular_detection();
             }

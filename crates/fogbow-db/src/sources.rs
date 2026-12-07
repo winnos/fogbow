@@ -97,7 +97,8 @@ impl Sources {
     }
 
     pub fn load(&self) -> Result<BTreeMap<String, DataSource>, Error> {
-        match fs::read(self.project_root.join(".fogbow/data-sources.json")) {
+        let path = fogbow_project::legacy::config_file(&self.project_root, "data-sources.json");
+        match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::shared_json),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error.into()),
@@ -107,7 +108,8 @@ impl Sources {
     pub fn save(&self, app_support: &Path, id: &str, source: &DataSource) -> Result<(), Error> {
         let private = PrivateStore::new(&self.project_root, app_support)?;
         let (_, _lock) = private.lock("data-sources.lock")?;
-        let directory = self.project_root.join(".fogbow");
+        let directory = self.project_root.join(fogbow_project::legacy::CONFIG_DIR);
+        fogbow_project::legacy::check_config_write(&self.project_root, &directory)?;
         fs::create_dir_all(&directory)?;
         let mut sources = self.load()?;
         sources.insert(id.to_owned(), source.clone());

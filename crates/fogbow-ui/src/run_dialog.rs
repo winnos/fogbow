@@ -33,7 +33,8 @@ use crate::{
 static BROWSER_ATTACH_PORT_PLACEHOLDER: LazyLock<String> =
     LazyLock::new(|| fogbow_dap::DEFAULT_BROWSER_ATTACH_PORT.to_string());
 
-pub(crate) const FIX_RUN_CONFIG: &str = "Fix .fogbow/run.json and reopen Run Configurations.";
+pub(crate) const FIX_RUN_CONFIG: &str =
+    "Fix the run configuration file and reopen Run Configurations.";
 
 pub(crate) struct Form {
     pub model: Dialog,
@@ -900,7 +901,7 @@ impl Foundation {
                                     .id("run-dialog-file-error")
                                     .debug_selector(|| "run-dialog-file-error".into())
                                     .text_color(color(c.diag_error))
-                                    .child(format!(".fogbow/run.json — {message}")),
+                                    .child(message),
                             )
                         })
                         .child(

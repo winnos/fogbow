@@ -398,7 +398,11 @@ impl Foundation {
             .children(Field::ALL.into_iter().map(|field| {
                 self.watcher_settings_field(field, draft, editable, errors[field as usize].as_deref(), a, cx)
             }))
-            .when(draft.read_only, |form| form.child(detail("Edit this rule in .fogbow/watchers.json", a)))
+            .when(draft.read_only, |form| {
+                let path = self.watcher_settings().and_then(|settings| settings.loaded.as_ref().ok())
+                    .map_or(std::path::Path::new(crate::file_watchers::CONFIG_PATH), fogbow_watchers::RuleFile::path);
+                form.child(detail(format!("Edit this rule in {}", path.display()), a))
+            })
             .when(draft.output_matches_input(&settings.root), |form| {
                 form.child(div().text_color(color(a.theme.color.diag_warning))
                     .child("An output path matches the file globs and can trigger this watcher again."))
@@ -579,8 +583,8 @@ fn error_message(message: &str, a: &ThemeAdapter) -> Stateful<Div> {
         .child(message.to_owned())
 }
 
-fn detail(message: &'static str, a: &ThemeAdapter) -> Div {
+fn detail(message: impl Into<SharedString>, a: &ThemeAdapter) -> Div {
     div()
         .text_color(color(a.theme.color.text_muted))
-        .child(message)
+        .child(message.into())
 }

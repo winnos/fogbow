@@ -56,3 +56,6 @@ mod submit;
 mod transfer;
 
 mod support;
+
+#[path = "db/legacy_config.rs"]
+mod legacy_config;

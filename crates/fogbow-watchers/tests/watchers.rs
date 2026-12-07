@@ -202,3 +202,6 @@ fn successful_run(watchers: &Watchers) {
     let _ = started(watchers);
     assert_eq!(finished(watchers), (Some(ExitStatus::Code(0)), Vec::new()));
 }
+
+#[path = "watchers/legacy_config.rs"]
+mod legacy_config;

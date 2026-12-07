@@ -122,10 +122,12 @@ fn invalid_ids_are_errors_and_do_not_abort_the_list() {
             vec![missing("acme.one"), missing("acme.three")],
             vec![
                 RequiredError::BadId {
+                    file: REQUIRED_FILE.into(),
                     index: 0,
                     text: "Bad.Id".into()
                 },
                 RequiredError::BadId {
+                    file: REQUIRED_FILE.into(),
                     index: 2,
                     text: "../two".into()
                 },
@@ -140,7 +142,14 @@ fn malformed_file_reports_line_and_column() {
     let registry = PluginDirs::new().store().discover();
     assert_eq!(
         suggestions(project.path(), &registry),
-        (vec![], vec![RequiredError::Parse { line: 3, column: 5 }])
+        (
+            vec![],
+            vec![RequiredError::Parse {
+                file: REQUIRED_FILE.into(),
+                line: 3,
+                column: 5
+            }]
+        )
     );
 }
 
@@ -256,7 +265,10 @@ fn unreadable_required_file_is_reported() {
         suggestions(project.path(), &registry),
         (
             vec![],
-            vec![RequiredError::Unreadable(io::ErrorKind::InvalidData)]
+            vec![RequiredError::Unreadable {
+                file: REQUIRED_FILE.into(),
+                kind: io::ErrorKind::InvalidData
+            }]
         )
     );
 }
@@ -280,7 +292,10 @@ fn required_file_is_limited_to_one_mibibyte() {
         suggestions(project.path(), &registry),
         (
             vec![],
-            vec![RequiredError::Unreadable(io::ErrorKind::InvalidData)]
+            vec![RequiredError::Unreadable {
+                file: REQUIRED_FILE.into(),
+                kind: io::ErrorKind::InvalidData
+            }]
         )
     );
 }
@@ -311,7 +326,10 @@ fn fifo_required_file_is_reported_without_blocking() {
         result.expect("suggestions blocked on a FIFO in the project"),
         (
             vec![],
-            vec![RequiredError::Unreadable(io::ErrorKind::InvalidData)]
+            vec![RequiredError::Unreadable {
+                file: REQUIRED_FILE.into(),
+                kind: io::ErrorKind::InvalidData
+            }]
         )
     );
 }

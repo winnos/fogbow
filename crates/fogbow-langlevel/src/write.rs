@@ -1,6 +1,10 @@
 use std::{borrow::Cow, collections::BTreeMap, fs, io, path::Path};
 
-use fogbow_project::{atomic, jsonc::ConfigError};
+use fogbow_project::{
+    atomic,
+    jsonc::ConfigError,
+    legacy::{check_config_write, config_file},
+};
 use serde::Serialize;
 
 use crate::{CONFIG_PATH, LangLevelError, Level, config};
@@ -46,10 +50,11 @@ fn edit(
     let root = root.canonicalize()?;
     let path = root.join(CONFIG_PATH);
     let directory = config::confined_path(&root, path.parent().expect("configuration directory"))?;
+    check_config_write(&root, &directory)?;
     let lock = match fs::File::open(&directory) {
         Ok(directory) => directory,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if level.is_none() {
+            if level.is_none() && config_file(&root, CONFIG_PATH) == path {
                 return Ok(());
             }
             fs::create_dir_all(&directory)?;
@@ -85,6 +90,7 @@ fn edit(
     // Use the checked target so existing symlinks stay in place, even when
     // they point at a config file that has yet to be created.
     let destination = config::confined_path(&root, &path)?;
+    check_config_write(&root, &destination)?;
     let parent = destination
         .parent()
         .ok_or_else(|| io::Error::other("Missing configuration parent directory"))?;
