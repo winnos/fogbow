@@ -144,6 +144,9 @@ impl Foundation {
     }
 
     pub(crate) fn agent_chat_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        if crate::measurement::agent_chat_perf_active() {
+            return self.agent_chat_list(a, cx);
+        }
         let text = a.theme.color.text_muted;
         let section = div()
             .flex()

@@ -770,8 +770,8 @@ pub(crate) fn parse_agent_tail(
     }
 }
 
-#[cfg(test)]
 thread_local! {
+    pub(crate) static AGENT_HIGHLIGHT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static AGENT_PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -787,8 +787,8 @@ fn submit_bounded_documents<const N: usize>(
         move || {
             #[cfg(test)]
             let _cpu = tests::JobCpuTimer::start();
-            #[cfg(test)]
-            if matches!(source.1, Feature::AgentTail(_)) {
+            let agent_tail = matches!(source.1, Feature::AgentTail(_));
+            if agent_tail {
                 AGENT_PARSE_CALLS.set(AGENT_PARSE_CALLS.get() + 1);
             }
             let mut markers_left = MARKER_LIMIT;
@@ -801,6 +801,9 @@ fn submit_bounded_documents<const N: usize>(
                 document
             });
             if color {
+                if agent_tail {
+                    AGENT_HIGHLIGHT_CALLS.set(AGENT_HIGHLIGHT_CALLS.get() + 1);
+                }
                 color_code_documents(&mut documents);
             }
             documents

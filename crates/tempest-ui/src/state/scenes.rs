@@ -5177,6 +5177,12 @@ pub const SCENES: &[Scene] = &[
             Step::Rust(super::rust_scenes::RustScene::TestsWindow),
         ],
     },
+    Scene {
+        name: "perf-agent-chat",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.
@@ -5751,6 +5757,13 @@ mod tests {
         let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
         assert!(scene.tree_required && !scene.tooltip_required);
         assert!(matches!(scene.steps, [Step::ShowShell, Step::MainTree, _]));
+    }
+
+    #[test]
+    fn perf_agent_chat_is_registered() {
+        let scene = find("perf-agent-chat").expect("Agent Chat perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
+        assert!(scene.tree_required && !scene.tooltip_required);
     }
 
     #[test]

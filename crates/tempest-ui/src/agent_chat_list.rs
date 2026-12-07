@@ -39,10 +39,6 @@ impl Conversation {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "The composer starts a turn before forwarding its prompt"
-    )]
     pub(crate) fn begin_turn(&mut self, text: String, chips: Vec<String>) -> bool {
         let Some(change) = self.session.begin_turn(text, chips) else {
             return false;
@@ -188,9 +184,36 @@ impl Foundation {
     }
 
     pub(crate) fn agent_chat_list(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
-        let rows = self.agent_chat.conversation.rows.clone();
+        let conversation = &self.agent_chat.conversation;
+        let rows = conversation.rows.clone();
+        let perf_paint = crate::measurement::agent_chat_perf_active().then(|| {
+            use crate::state::markdown::{Block, INPUT_LIMIT};
+            let coloured_tail = conversation.session.open_tail().is_some_and(|tail| {
+                let row = conversation.session.dropped() + tail;
+                conversation.documents.get(&row).is_some_and(|document| {
+                    document.blocks.iter().any(|block| {
+                        matches!(block, Block::Code { text, spans, .. }
+                            if text.len() >= INPUT_LIMIT - 1_500 && !spans.is_empty())
+                    })
+                })
+            });
+            let rows = rows.clone();
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    crate::measurement::agent_chat_perf_painted(
+                        rows.item_count(),
+                        rows.is_following_tail(),
+                        coloured_tail,
+                    );
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
             .debug_selector(|| "agent-chat-list".into())
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -206,6 +229,7 @@ impl Foundation {
                 .w_full()
                 .min_h(length(a.scales.space.step_0)),
             )
+            .children(perf_paint)
             .into_any_element()
     }
 
