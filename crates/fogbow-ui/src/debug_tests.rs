@@ -8,7 +8,7 @@ use crate::{
         run_configs::Selection,
     },
 };
-use fogbow_dap::{BrowserKind, EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
+use fogbow_dap::{BrowserKind, EndReason, SessionEvent, SessionId, js_debug_env};
 use fogbow_run::{Browser, BrowserDebug, DebugRequest, RunConfiguration, Target};
 use futures::FutureExt;
 use gpui::{TestAppContext, VisualTestContext};
@@ -557,7 +557,7 @@ fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
 fn start_real_with_source(cx: &mut TestAppContext, name: &str, source: &str) -> Option<Fixture> {
     let fixture = node_fixture(cx, true);
     let view = fixture.view(cx);
-    let adapter_env = std::env::var_os(JS_DEBUG_ENV);
+    let adapter_env = js_debug_env();
     let support = view.read_with(cx, |view, _| {
         view.folder_trust
             .as_ref()
@@ -1867,7 +1867,7 @@ fn real_runner_debug_stops(kind: fogbow_test::RunnerKind, name: &str, prefix_col
             }
         })
         .unwrap_or_default();
-    let adapter_env = std::env::var_os(JS_DEBUG_ENV);
+    let adapter_env = js_debug_env();
     let adapter = match fogbow_dap::locate(None, adapter_env.as_deref(), &app_support) {
         Ok(adapter) => adapter,
         Err(error) => {

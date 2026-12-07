@@ -1,7 +1,7 @@
 use fogbow_dap::protocol::SourceBreakpoint;
 use fogbow_dap::{
-    BrowserConfig, BrowserKind, BrowserRequest, BrowserTarget, DebugState, EndReason, JS_DEBUG_ENV,
-    JsDebug, Session, SessionEvent, discover, locate,
+    BrowserConfig, BrowserKind, BrowserRequest, BrowserTarget, DebugState, EndReason, JsDebug,
+    Session, SessionEvent, discover, locate,
 };
 use fogbow_process::find_executable;
 use fogbow_project::TrustStore;
@@ -314,7 +314,7 @@ fn chrome_binds_a_typescript_breakpoint_through_the_source_map_and_is_reaped() {
     } else {
         legacy_support_root(&home)
     };
-    let adapter = locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), &support)
+    let adapter = locate(None, fogbow_dap::js_debug_env().as_deref(), &support)
         .expect("run scripts/prepare-js-debug.sh and export FOGBOW_JS_DEBUG");
     let path = env::var_os("PATH").unwrap_or_default();
     assert!(

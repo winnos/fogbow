@@ -1,7 +1,7 @@
 use fogbow_dap::protocol::{SourceBreakpoint, StackFrame};
 use fogbow_dap::{
     AttachConfig, DebugState, EndReason, JS_DEBUG_ENV, JsDebug, LaunchConfig, LaunchTarget,
-    Session, SessionEvent, SessionId, locate,
+    Session, SessionEvent, SessionId, js_debug_env, locate,
 };
 use fogbow_process::{Event, ExitStatus, Running, Spec, find_executable, spawn};
 use fogbow_project::TrustStore;
@@ -28,7 +28,7 @@ fn prerequisites(test: &str) -> Option<(JsDebug, OsString)> {
             }
         })
         .unwrap_or_default();
-    let js_debug = match locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), &support) {
+    let js_debug = match locate_adapter(&support) {
         Ok(js_debug) => js_debug,
         Err(error) => {
             writeln!(
@@ -49,6 +49,40 @@ fn prerequisites(test: &str) -> Option<(JsDebug, OsString)> {
         return None;
     }
     Some((js_debug, path))
+}
+
+fn locate_adapter(support: &Path) -> Result<JsDebug, fogbow_dap::LocateError> {
+    locate(None, js_debug_env().as_deref(), support)
+}
+
+#[test]
+fn real_adapter_lookup_accepts_the_legacy_variable() {
+    const LEGACY_ADAPTER_ENV: &str = "TEMPEST_JS_DEBUG";
+    const CHILD: &str = "FOGBOW_TEST_LEGACY_ADAPTER";
+    if let Some(root) = env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let adapter = locate_adapter(&root.join("support")).unwrap();
+        assert_eq!(adapter.directory, root.join("adapter"));
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let adapter = root.path().join("adapter/src");
+    std::fs::create_dir_all(&adapter).unwrap();
+    std::fs::File::create(adapter.join("dapDebugServer.js")).unwrap();
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "real::real_adapter_lookup_accepts_the_legacy_variable",
+        ])
+        .env_remove(JS_DEBUG_ENV)
+        .env(LEGACY_ADAPTER_ENV, adapter.parent().unwrap())
+        .env(CHILD, root.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert!(output.status.success(), "{stdout}");
 }
 
 struct Project {
