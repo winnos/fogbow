@@ -20,6 +20,7 @@ use tokio::{
 };
 
 use crate::{
+    acp::confine_project_read,
     discovery::trusted_root,
     event::{
         AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
@@ -445,9 +446,10 @@ impl PendingPermission {
                     *detail = Some(format!("{} ({OUTSIDE})", path.display()));
                 }
                 None => {
-                    *detail = Some(match project_path(root, path) {
-                        Some(canonical) => relative_path(root, &canonical).display().to_string(),
-                        None => format!("{} ({OUTSIDE})", root.join(path).display()),
+                    *detail = Some(match confine_project_read(root, path) {
+                        Ok(canonical) if canonical == root => ".".into(),
+                        Ok(canonical) => relative_path(root, &canonical).display().to_string(),
+                        Err(_) => format!("{} ({OUTSIDE})", root.join(path).display()),
                     });
                 }
                 _ => {}
@@ -475,14 +477,19 @@ impl Turn {
             self.asked.insert(id.clone());
         }
         let path = tool_path(&request.name, &request.input);
-        let outside = path.is_some_and(|path| project_path(&config.root, path).is_none());
+        let reads_path = edit::reads_path(&request.name);
+        let outside = path.is_some_and(|path| {
+            if reads_path {
+                confine_project_read(&config.root, path).is_err()
+            } else {
+                project_path(&config.root, path).is_none()
+            }
+        });
         let decision = if self.stopping.is_some() {
             stop_decision()
         } else if request.name == "AskUserQuestion" {
             deny("Ask in the chat instead.")
-        } else if config.permission_mode == PermissionMode::FullAccess
-            && !(outside && edit::reads_path(&request.name))
-        {
+        } else if config.permission_mode == PermissionMode::FullAccess && !(outside && reads_path) {
             if outside || (edit::supports(&request.name) && path.is_none()) {
                 deny("File is outside this project or has no usable path.")
             } else {

@@ -1009,6 +1009,10 @@ fn full_access_denies_reads_outside_the_project() {
         steps.extend([
             request("inside", "Read", json!({"file_path":"{ROOT}/inside.txt"})),
             expect_decision("inside", json!({"behavior":"allow"})),
+            request("root", "LS", json!({"path":"{ROOT}"})),
+            expect_decision("root", json!({"behavior":"allow"})),
+            request("relative", "Read", json!({"file_path":"inside.txt"})),
+            expect_decision("relative", json!({"behavior":"allow"})),
             result(),
             json!({"hold":true}),
         ]);

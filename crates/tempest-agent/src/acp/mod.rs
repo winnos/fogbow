@@ -10,4 +10,5 @@ mod types;
 
 #[cfg(unix)]
 pub use host::FsHost;
+pub(crate) use paths::confine_project_read;
 pub use paths::{Refusal, confine};
