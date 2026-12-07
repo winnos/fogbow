@@ -99,3 +99,14 @@ with the system font stack declared in the SVG.
 | brand/tempest-mark-color.svg | Drawn for this project; scripts/make-brand.py | 1 | 8ecb1c823fb97e7d4ff94d98c3e7d69631392d820e0b9e866fd306a9aa79de7a | MIT OR Apache-2.0 |
 | brand/tempest-wordmark.svg | Drawn for this project; scripts/make-brand.py | 1 | 693e3017854b4b7ea0991835d8e14fb23a9ea2270a06f8721e283181906ae0a5 | MIT OR Apache-2.0 |
 | brand/tempest-app-icon.svg | Drawn for this project; scripts/make-brand.py | 1 | 6153ca17c6ab658b9e0e13c43b0c1b3f9b5e55f314ed6b151db9c578947b42db | MIT OR Apache-2.0 |
+
+## Fogbow brand
+
+All four Fogbow SVGs are excluded from the current build.
+
+| Asset | Source | Version | SHA-256 | Licence |
+|---|---|---|---|---|
+| brand/fogbow-mark.svg | Drawn for this project; direction A of the Fogbow brand generator (moves into scripts/make-brand.py with the rename) | 1 | 03f02fcb0b0ed569b5559cae03c303540b95bb37914d7cad09dd5c176b0bb078 | MIT OR Apache-2.0 |
+| brand/fogbow-mark-color.svg | Drawn for this project; direction A of the Fogbow brand generator (moves into scripts/make-brand.py with the rename) | 1 | 5401425a389fd39737ae231108ec84074a95d1651a1a2c85023898064b47c319 | MIT OR Apache-2.0 |
+| brand/fogbow-wordmark.svg | Drawn for this project; direction A of the Fogbow brand generator (moves into scripts/make-brand.py with the rename) | 1 | 4e89240d3494ce3cb897f4694659d035bb8961b57e2cda830227c3214abe982c | MIT OR Apache-2.0 |
+| brand/fogbow-app-icon.svg | Drawn for this project; direction A of the Fogbow brand generator (moves into scripts/make-brand.py with the rename) | 1 | a85f56f435a4c1027df286da0db4381a57020d226566b90b8f04db21ad631e4c | MIT OR Apache-2.0 |

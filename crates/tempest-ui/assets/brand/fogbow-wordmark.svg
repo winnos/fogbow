@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="248" height="64" viewBox="0 0 248 64" role="img">
+  <title>Fogbow Strata wordmark lockup</title>
+  <defs>
+    <radialGradient id="bow" cx="32" cy="36" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0.64" stop-color="#3F6FB5"/>
+      <stop offset="0.82" stop-color="#8C9AB3"/>
+      <stop offset="1" stop-color="#C98A12"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(9.6 9.6) scale(.7)">
+    <path fill="url(#bow)" d="M 4 36 C 4 20.54 16.54 8 32 8 C 47.46 8 60 20.54 60 36 L 50 36 C 50 26.06 41.94 18 32 18 C 22.06 18 14 26.06 14 36 Z"/>
+    <path fill="#7D8699" d="M 8 40 L 42 40 C 44.21 40 46 41.79 46 44 C 46 46.21 44.21 48 42 48 L 8 48 C 5.79 48 4 46.21 4 44 C 4 41.79 5.79 40 8 40 Z"/>
+    <path fill="#7D8699" d="M 22 52 L 56 52 C 58.21 52 60 53.79 60 56 C 60 58.21 58.21 60 56 60 L 22 60 C 19.79 60 18 58.21 18 56 C 18 53.79 19.79 52 22 52 Z"/>
+  </g>
+  <text x="67" y="45" fill="#1A1F2B" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="36" font-weight="600" letter-spacing="-.5">Fogbow</text>
+</svg>

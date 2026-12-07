@@ -211,16 +211,27 @@ mod tests {
         );
 
         let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let fogbow_mark_path = "brand/fogbow-mark.svg";
         for path in [
             BRAND_MARK_PATH,
             "brand/tempest-mark-color.svg",
             "brand/tempest-wordmark.svg",
             "brand/tempest-app-icon.svg",
+            fogbow_mark_path,
+            "brand/fogbow-mark-color.svg",
+            "brand/fogbow-wordmark.svg",
+            "brand/fogbow-app-icon.svg",
         ] {
             let bytes = std::fs::read(assets_dir.join(path))
                 .unwrap_or_else(|error| panic!("{path}: {error}"));
             if path == BRAND_MARK_PATH {
                 assert_eq!(embedded.as_ref(), bytes.as_slice());
+            } else if path == fogbow_mark_path {
+                assert!(
+                    std::str::from_utf8(&bytes)
+                        .unwrap()
+                        .contains("currentColor")
+                );
             }
             let actual = format!("{:x}", Sha256::digest(bytes));
             assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
