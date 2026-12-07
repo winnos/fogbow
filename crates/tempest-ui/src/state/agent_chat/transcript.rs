@@ -127,14 +127,33 @@ impl Item {
 
     pub fn saved_content(&self) -> Content {
         let mut content = self.content.clone();
-        if let Content::Card { title, .. } = &mut content
-            && let Some(ToolSubject::Path(path)) = &self.subject
-            && !path.as_os_str().is_empty()
-            && path
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
+        if let Content::Card {
+            kind, title, diff, ..
+        } = &mut content
         {
-            *title = path.display().to_string();
+            let path = match &self.subject {
+                Some(ToolSubject::Path(path)) => Some(path),
+                _ => self
+                    .edit
+                    .as_ref()
+                    .map(|edit| &edit.path)
+                    .or_else(|| diff.as_ref().map(|summary| &summary.path)),
+            };
+            *title = match path.filter(|path| {
+                !path.as_os_str().is_empty()
+                    && path
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+            }) {
+                Some(path) => path.display().to_string(),
+                None => match kind {
+                    ToolKind::Read => "Read a file",
+                    ToolKind::Edit => "Edit file",
+                    ToolKind::Run => "Ran a command",
+                    ToolKind::Other => "Tool call",
+                }
+                .into(),
+            };
         }
         if let Content::Card { diff, .. } = &mut content
             && let Some(edit) = &self.edit

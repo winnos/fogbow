@@ -504,6 +504,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_run_cards_never_contain_free_text_titles() {
+        const SENTINEL: &str = "SENTINEL-FROM-RUN-TITLE";
+        let (_support, _root, store) = setup();
+        let mut session = conversation(true);
+        session.apply(AgentEvent::ToolCall {
+            id: "run".into(),
+            kind: ToolKind::Run,
+            title: SENTINEL.into(),
+            subject: None,
+            detail: None,
+            edit: None,
+        });
+        assert!(
+            matches!(&session.items()[2].content, Content::Card { title, .. } if title == SENTINEL)
+        );
+        store.save("sample", &session, 1, 1).unwrap();
+        let bytes = fs::read(store.directory.join("sample.json")).unwrap();
+        assert!(
+            !bytes
+                .windows(SENTINEL.len())
+                .any(|window| window == SENTINEL.as_bytes())
+        );
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["items"][2]["kind"], "run");
+        assert_eq!(saved["items"][2]["title"], "Ran a command");
+    }
+
+    #[test]
     fn transcript_and_index_bytes_exclude_tool_output_diff_bodies_and_diagnostics() {
         const SENTINEL: &str = "SENTINEL-NOT-PERSISTED";
         let (_support, _root, store) = setup();
@@ -603,7 +631,7 @@ mod tests {
             loaded.items()[3].content,
             Content::Card {
                 kind: ToolKind::Edit,
-                title: "Edit file".into(),
+                title: "src/lib.rs".into(),
                 status: CardStatus::Request(RequestStatus::Cancelled),
                 diff: Some(EditSummary {
                     path: "src/lib.rs".into(),
