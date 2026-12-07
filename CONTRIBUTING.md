@@ -47,6 +47,22 @@ python3 scripts/test-perf.py
 - **Token check** guards the theme adapter boundary and flags raw colors, sizes, fonts and fixed style helpers in UI code.
 - **Performance script tests** check the Python measurement and comparison tools. For native measurements, keep the release executable fixed for the set and use the approved targets and fixture pins. [Measurement guide](docs/performance-measurement.md)
 
+### Continuous integration
+
+Every pull request runs three jobs from [the CI workflow](.github/workflows/ci.yml):
+
+- **static** (Linux): formatting, the license check and the token check. On pull requests from forks it also checks the sign-off.
+- **lint** (macOS): Clippy, the layering check and the performance script tests.
+- **test** (macOS): prepares the `ts-sample`, `web-sample` and `rust-sample` fixtures, then runs `cargo test --offline --workspace`, skipping the known flaky tests named in the workflow.
+
+These are not run in CI. Run them locally when your change touches them:
+
+- `scripts/test-native-watch.sh`: FSEvents delivery has no latency bound on a shared runner.
+- `scripts/shots.sh`: needs an interactive display and Screen Recording permission.
+- `scripts/perf.sh`: needs a fixed release executable and a specific display.
+- `cargo build --release -p tempest`. CI builds debug only; the app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
+- Ignored tests that need live services or pinned installs: MySQL, PostgreSQL, SSH, Chrome, debugpy, Cypress, the framework and Python fixtures, and the large TypeScript fixture.
+
 ## Screenshots and input
 
 Every new UI surface needs screenshot scenes in Squall Dark and Squall
@@ -73,12 +89,29 @@ Vietnamese Telex composition and candidate placement.
 
 ## Commits and clean room
 
-Use one focused, single-line conventional commit per change, with no body or AI references.
+Use one focused conventional commit per change: a single-line subject with no body or AI references.
+Commits in pull requests from forks also carry a `Signed-off-by` trailer; see [Sign-off](#sign-off).
 Keep new code and design assets original. Use permissively licensed
 dependencies and follow the repository's license policy. Do not copy GPL
 code, including Zed editor code, or use JetBrains assets, icons or wording.
 
 See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
+
+## Sign-off
+
+Pull requests from forks must sign off every commit under the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/).
+Add the trailer with `git commit -s`. To sign off commits you have already made,
+run `git rebase --signoff main` and push again. CI checks the trailer on pull
+requests from forks only.
+
+## Review, conduct and security
+
+Tempest has one maintainer, @winnos, who reviews and merges every pull request.
+Reviews are best effort. Everyone taking part in the project is expected to
+follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities
+privately, as described in the [security policy](SECURITY.md), not in a public
+issue.
 
 ## Contribution license
 
