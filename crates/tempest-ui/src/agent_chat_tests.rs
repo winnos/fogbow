@@ -114,6 +114,17 @@ fn missing_agent_shows_an_install_hint_and_copies_the_command(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn reopening_agent_chat_discovers_an_agent_installed_since_the_last_visit(cx: &mut TestAppContext) {
+    let (project, _owner, mut visual) = workbench(cx, Some(true));
+    visual.dispatch_action(actions::AgentChat);
+    wait_for_agent_control(cx, &mut visual, "agent-chat-not-installed");
+    visual.dispatch_action(actions::AgentChat);
+    executable(&project.path().join("bin/claude"), "#!/usr/bin/python3\n");
+    visual.dispatch_action(actions::AgentChat);
+    wait_for_agent_control(cx, &mut visual, "agent-chat-composer");
+}
+
+#[gpui::test]
 fn an_untrusted_project_does_not_check_its_relative_path(cx: &mut TestAppContext) {
     let (project, owner, mut visual) = workbench(cx, Some(false));
     executable(

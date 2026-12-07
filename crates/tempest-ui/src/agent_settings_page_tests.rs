@@ -78,6 +78,40 @@ fn fake_agent(path: &Path) {
 }
 
 #[gpui::test]
+fn revisiting_agents_settings_discovers_a_new_executable(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = workbench(root.path(), config.path(), true, cx);
+    open(&mut work);
+    work.until("missing agent did not resolve", |work| {
+        work.read(|view, _| {
+            matches!(
+                view.agent_settings_location(0),
+                Some(Located::NotInstalled(_))
+            )
+        })
+    });
+    work.click("settings-typescript-server");
+    work.read(|view, _| {
+        assert_eq!(
+            view.settings_dialog.as_ref().unwrap().page,
+            Page::TypeScriptServer
+        );
+        assert!(view.agent_settings_discovery.is_none());
+    });
+    fake_agent(&root.path().join("agent-bin/claude"));
+    work.click("settings-agents");
+    work.until("newly installed agent did not resolve", |work| {
+        work.read(|view, _| {
+            matches!(
+                view.agent_settings_location(0),
+                Some(Located::Executable(_))
+            )
+        })
+    });
+}
+
+#[gpui::test]
 fn agents_page_is_under_tools_and_uses_the_staged_discovery_path(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();

@@ -71,6 +71,7 @@ impl AgentStatus {
 struct Discovery {
     input: DiscoveryInput,
     resolved: Option<Resolved>,
+    _task: Task<()>,
 }
 
 struct Resolved {
@@ -217,13 +218,13 @@ impl Foundation {
     }
 
     pub(crate) fn sync_agent_discovery(&mut self, cx: &mut Context<Self>) {
-        let Some((root, directory, path)) = self.agent_discovery_scope() else {
+        let Some((root, directory, path)) = self
+            .agent_discovery_scope()
+            .filter(|_| self.dock.showing(ToolWindowId::AgentChat))
+        else {
             self.agent_chat.discovery = None;
             return;
         };
-        if !self.dock.showing(ToolWindowId::AgentChat) {
-            return;
-        }
         let launch = self.agent_discovery_settings();
         if self.agent_chat.discovery.as_ref().is_some_and(|current| {
             current.input.root == root
@@ -244,10 +245,6 @@ impl Foundation {
             &mut self.runs.path_probe,
             cx,
         );
-        self.agent_chat.discovery = Some(Discovery {
-            input: input.clone(),
-            resolved: None,
-        });
         let worker_input = input.clone();
         let gemini_probe = self.agent_chat.gemini_probe.clone();
         let locate = cx.background_executor().spawn(async move {
@@ -279,27 +276,32 @@ impl Foundation {
                 arguments,
             }
         });
-        cx.spawn(async move |view, cx| {
+        let expected = input.clone();
+        let task = cx.spawn(async move |view, cx| {
             let resolved = locate.await;
             let _ = view.update(cx, |view, cx| {
                 if view.agent_discovery_scope()
                     != Some((
-                        input.root.as_path(),
-                        input.directory.as_path(),
-                        input.injected_path.as_deref(),
+                        expected.root.as_path(),
+                        expected.directory.as_path(),
+                        expected.injected_path.as_deref(),
                     ))
                 {
                     return;
                 }
                 if let Some(current) = &mut view.agent_chat.discovery
-                    && current.input == input
+                    && current.input == expected
                 {
                     current.resolved = Some(resolved);
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        self.agent_chat.discovery = Some(Discovery {
+            input,
+            resolved: None,
+            _task: task,
+        });
     }
 
     fn agent_discovery(&self) -> Option<&Discovery> {
