@@ -17,9 +17,9 @@ Its comment credits the source generator.
 | `prettierrc.json` | `src/schemas/json/prettierrc.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `a5f9c7ed250e12c1b5fb7f0a2ae1b03e064513b40be96688cd2517925f42a6f0` | Apache-2.0 |
 | `tsconfig.json` | `src/schemas/json/tsconfig.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `71ad60f305bfc680085c45e4b2fe2bad01dd8a9994ac7eb55f10b53dc37209bc` | Apache-2.0 |
 | `babelrc.json` | `src/schemas/json/babelrc.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `cffaa36ce6f361d8ff9f1d302cc8c2ed667c349242ffcee7879116072d6d7e02` | Apache-2.0 |
-| `vscode-launch.json` | Written in this repository | — | `acb1a075a20dc645684f6741045b7551883c4955cf937934ac65865ecef7595a` | MIT OR Apache-2.0 |
-| `vscode-tasks.json` | Written in this repository | — | `06c22585d86e4b2acd8f903a3ff3e80d91d92acf0c6d9c2301fd36c5067b075a` | MIT OR Apache-2.0 |
-| `vscode-extensions.json` | Written in this repository | — | `d72eb289d6a2ac8b94f78efd29b0753c5295eb8ce2c2304b9fc49e2af676f43e` | MIT OR Apache-2.0 |
+| `vscode-launch.json` | Written in this repository | — | `35a8c47c2a0b34a01b74b8d009b0dd6909a4547c1cee1d1664ed316663df4e51` | MIT OR Apache-2.0 |
+| `vscode-tasks.json` | Written in this repository | — | `9d7c785d43586cdd5dde0c7a40f451f83d193d8682b0b07da88429f486c7d461` | MIT OR Apache-2.0 |
+| `vscode-extensions.json` | Written in this repository | — | `73e23861dbbff98b06a2973f907f78640d688c2440f6feaba79135a96b745c4a` | MIT OR Apache-2.0 |
 
 The last two hashes cover the respective upstream byte sequences in the combined document.
 
