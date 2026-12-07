@@ -1286,6 +1286,85 @@ fn shutdown_reaps_both_the_active_and_parked_agent_processes(cx: &mut TestAppCon
     assert!(pids.into_iter().all(|pid| !agent_alive(pid)));
 }
 
+fn stage_stalled_gemini_probe(bin: &std::path::Path) {
+    executable(
+        &bin.join("gemini"),
+        r#"#!/usr/bin/python3
+import json
+import os
+import time
+from pathlib import Path
+Path("wire-log").write_text(json.dumps({"pid": os.getpid()}) + "\n")
+time.sleep(30)
+"#,
+    );
+}
+
+#[gpui::test]
+fn shutdown_waits_for_gemini_discovery_to_reap_the_probe(cx: &mut TestAppContext) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    stage_stalled_gemini_probe(&project.path().join("bin"));
+    let discovery = owner.read_with(&visual, |view, _| view.agent_chat.gemini_probe());
+    let root = project.path();
+    // GPUI's test executor runs blocking background operations on the test thread.
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = discovery.probe(
+                &root.join("bin/gemini"),
+                root,
+                root.join("bin").as_os_str(),
+                &root.join("support"),
+            );
+        });
+        crate::run_tests::wait(cx, |_| !agent_pids(root).is_empty());
+        let pid = agent_pids(root)[0];
+        assert!(agent_alive(pid));
+        let exits = owner.update(&mut visual, |view, cx| view.kill_child_processes(cx));
+        wait_for_agent_exits(exits);
+        assert!(!agent_alive(pid), "Gemini help process survived shutdown");
+    });
+}
+
+#[gpui::test]
+fn project_switch_reaps_the_gemini_probe_before_replacing_the_root(cx: &mut TestAppContext) {
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    let root = &fixture.project;
+    let parent = root.parent().unwrap();
+    let bin = parent.join("bin");
+    stage_stalled_gemini_probe(&bin);
+    let discovery = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.agent_chat.gemini_probe());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = discovery.probe(
+                &bin.join("gemini"),
+                root,
+                bin.as_os_str(),
+                &parent.join("support"),
+            );
+        });
+        crate::run_tests::wait(cx, |_| !agent_pids(root).is_empty());
+        let pid = agent_pids(root)[0];
+        assert!(agent_alive(pid));
+        cx.update(|app| {
+            app.dispatch_action(&crate::project_switch::OpenRecentProject {
+                path: fixture.next.clone(),
+            })
+        });
+        crate::run_tests::wait(cx, |cx| {
+            let view = fixture.view(cx);
+            view.read_with(cx, |view, _| {
+                view.project_root.as_ref() == Some(&fixture.next)
+            })
+        });
+        assert!(
+            !agent_alive(pid),
+            "Gemini help process survived the root replacement"
+        );
+    });
+}
+
 fn stage_reap_agent(bin: &std::path::Path) {
     executable(
         &bin.join("claude"),

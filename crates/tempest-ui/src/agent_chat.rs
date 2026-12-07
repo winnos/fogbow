@@ -2,9 +2,13 @@ use std::{
     ffi::{OsStr, OsString},
     ops::RangeInclusive,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
+use futures::{FutureExt, channel::oneshot, future::BoxFuture};
 use gpui::{prelude::*, *};
 use tempest_agent::{
     discovery::{self, GeminiProbe, GeminiProbeError, Located},
@@ -17,6 +21,7 @@ use crate::{
     agent_chat_composer::Composer,
     agent_chat_sessions::{Chat, Sessions},
     foundation::Foundation,
+    project_switch::Shutdown,
     state::{
         agent_chat::{settings::LaunchSettings, transcript::Status},
         dock::ToolWindowId,
@@ -29,7 +34,7 @@ pub(crate) struct Panel {
     pub(crate) sessions: Sessions,
     pub(crate) composer: Composer,
     discovery: Option<Discovery>,
-    gemini_probe: Arc<Mutex<GeminiProbe>>,
+    gemini_probe: Arc<GeminiDiscovery>,
     notify_pending: bool,
 }
 
@@ -43,6 +48,56 @@ impl Panel {
             gemini_probe: Arc::default(),
             notify_pending: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gemini_probe(&self) -> Arc<GeminiDiscovery> {
+        self.gemini_probe.clone()
+    }
+
+    pub(crate) fn shutdown_discovery(&mut self) -> Vec<BoxFuture<'static, ()>> {
+        self.discovery = None;
+        self.gemini_probe.shutdown()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GeminiDiscovery {
+    cache: Mutex<GeminiProbe>,
+    cancelled: AtomicBool,
+    exits: Mutex<Vec<Shutdown>>,
+}
+
+impl GeminiDiscovery {
+    pub(crate) fn probe(
+        &self,
+        executable: &Path,
+        root: &Path,
+        path: &OsStr,
+        directory: &Path,
+    ) -> Result<&'static str, GeminiProbeError> {
+        let mut exits = self.exits.lock().unwrap();
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(GeminiProbeError::Failed);
+        }
+        // Register before starting the child so shutdown can always join it.
+        let (_finished, exit) = oneshot::channel::<()>();
+        exits.retain(|exit| exit.clone().now_or_never().is_none());
+        exits.push(exit.map(drop).boxed().shared());
+        drop(exits);
+        self.cache.lock().unwrap().probe_cancellable(
+            executable,
+            root,
+            path,
+            directory,
+            &self.cancelled,
+        )
+    }
+
+    fn shutdown(&self) -> Vec<BoxFuture<'static, ()>> {
+        let mut exits = self.exits.lock().unwrap();
+        self.cancelled.store(true, Ordering::Release);
+        exits.drain(..).map(FutureExt::boxed).collect()
     }
 }
 
@@ -218,10 +273,11 @@ impl Foundation {
     }
 
     pub(crate) fn sync_agent_discovery(&mut self, cx: &mut Context<Self>) {
-        let Some((root, directory, path)) = self
-            .agent_discovery_scope()
-            .filter(|_| self.dock.showing(ToolWindowId::AgentChat))
-        else {
+        let Some((root, directory, path)) = self.agent_discovery_scope().filter(|_| {
+            !self.quit_started
+                && !self.project_switch_waiting
+                && self.dock.showing(ToolWindowId::AgentChat)
+        }) else {
             self.agent_chat.discovery = None;
             return;
         };
@@ -259,8 +315,6 @@ impl Foundation {
             );
             let arguments = match (&located, launch.preset.id) {
                 (Located::Executable(executable), AgentId::Gemini) => gemini_probe
-                    .lock()
-                    .unwrap()
                     .probe(
                         executable,
                         &worker_input.root,

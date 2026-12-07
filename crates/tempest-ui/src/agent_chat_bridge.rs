@@ -430,7 +430,7 @@ impl Foundation {
 
     pub(crate) fn shutdown_agent_chats(&mut self) -> Vec<BoxFuture<'static, ()>> {
         let panel = &mut self.agent_chat;
-        let mut exits = Vec::new();
+        let mut exits = panel.shutdown_discovery();
         for chat in std::iter::once(&mut panel.active).chain(panel.sessions.parked.values_mut()) {
             chat.events = None;
             let change = chat.conversation.session.cancel_pending();

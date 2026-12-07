@@ -7,10 +7,11 @@ use std::{
     ffi::OsStr,
     fmt,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::{Duration, SystemTime},
 };
 
-use tempest_process::{Limits, Spec, Termination, collect, find_executable_in};
+use tempest_process::{Limits, Spec, Termination, collect_cancellable, find_executable_in};
 use tempest_project::TrustStore;
 
 use crate::preset::{InstallHint, Preset};
@@ -161,6 +162,23 @@ impl GeminiProbe {
         path: &OsStr,
         trust_directory: &Path,
     ) -> AcpFlag {
+        self.probe_cancellable(
+            executable,
+            root,
+            path,
+            trust_directory,
+            &AtomicBool::new(false),
+        )
+    }
+
+    pub fn probe_cancellable(
+        &mut self,
+        executable: &Path,
+        root: &Path,
+        path: &OsStr,
+        trust_directory: &Path,
+        cancelled: &AtomicBool,
+    ) -> AcpFlag {
         let root = trusted_root(root, trust_directory).ok_or(GeminiProbeError::Untrusted)?;
         let program = root.join(executable);
         let modified = program
@@ -179,7 +197,7 @@ impl GeminiProbe {
             env: vec![("PATH".into(), path.to_owned())],
             env_remove: Vec::new(),
         };
-        let output = collect(
+        let output = collect_cancellable(
             &spec,
             &[],
             Duration::from_secs(5),
@@ -188,6 +206,7 @@ impl GeminiProbe {
                 stderr: 256 * 1024,
             },
             Termination::Immediate,
+            cancelled,
         )
         .map_err(|_| GeminiProbeError::Failed)?;
         if output.code != Some(0) {
