@@ -338,10 +338,10 @@ impl Foundation {
                     action == ActionId::RunConfigurations && self.run_menu_target,
                     |el| el.bg(color(a.theme.color.fill_active)),
                 )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(enabled, |el| {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             if let Some((id, false)) = run_action {
                                 if let Some(owner) = toolbar_owner(window, cx) {
@@ -495,6 +495,11 @@ impl Foundation {
             .h(length(s.metric.titlebar_height))
             .border_b(length(s.border.hairline))
             .border_color(color(a.theme.color.border_subtle))
+            .on_mouse_down(MouseButton::Left, |event, window, cx| {
+                if event.click_count == 2 {
+                    window.dispatch_action(Box::new(actions::TitlebarDoubleClick), cx);
+                }
+            })
             .child(left)
             .child(right)
             .when(title_width > 0., |el| {
@@ -556,15 +561,93 @@ mod tests {
         actions,
         foundation::Foundation,
         state::{actions::ActionId, theme::Appearance, toolbar::CONTROLS},
-        theme_adapter::ThemeAdapter,
+        theme_adapter::{ThemeAdapter, length},
     };
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
+    };
+    use std::{cell::Cell, rc::Rc};
     fn init(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
         });
+    }
+
+    #[gpui::test]
+    fn double_clicking_empty_titlebar_space_requests_the_titlebar_action(cx: &mut TestAppContext) {
+        init(cx);
+        let requests = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let requests = requests.clone();
+            cx.on_action::<actions::TitlebarDoubleClick>(move |_, _| {
+                requests.set(requests.get() + 1);
+            });
+        });
+        let project_dir = tempfile::tempdir().unwrap();
+        let root = project_dir.path().canonicalize().unwrap();
+        let document = root.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root);
+            view.open_document(document, cx);
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        assert!(project.right() < title.left());
+        let gap = gpui::point((project.right() + title.left()) / 2., title.center().y);
+        visual.update(|window, cx| {
+            assert!(
+                !window.is_action_available(actions::action(ActionId::RunSelected).as_ref(), cx)
+            );
+            assert!(window.is_action_available(actions::action(ActionId::Settings).as_ref(), cx));
+        });
+        for (target, position, click_count, expected) in [
+            ("empty title-bar gap", gap, 1, 0),
+            ("empty title-bar gap", gap, 2, 1),
+            ("toolbar-title", title.center(), 2, 1),
+            (
+                "toolbar-run",
+                visual.debug_bounds("toolbar-run").unwrap().center(),
+                2,
+                0,
+            ),
+            (
+                "toolbar-settings",
+                visual.debug_bounds("toolbar-settings").unwrap().center(),
+                2,
+                0,
+            ),
+            ("toolbar-project", project.center(), 2, 0),
+        ] {
+            requests.set(0);
+            visual.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            visual.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            });
+            visual.run_until_parked();
+            assert_eq!(
+                requests.get(),
+                expected,
+                "{target} with click count {click_count}"
+            );
+        }
     }
 
     #[gpui::test]

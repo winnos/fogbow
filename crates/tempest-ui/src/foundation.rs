@@ -2145,10 +2145,10 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
         .justify_center()
         .rounded(length(adapter.scales.radius.sm))
         .text_color(color(tint))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(enabled, |el| {
             el.hover(|style| style.bg(color(adapter.theme.color.fill_hover)))
                 .active(|style| style.bg(color(adapter.theme.color.fill_active)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| window.dispatch_action(actions::action(id), cx))
         })
         .child(

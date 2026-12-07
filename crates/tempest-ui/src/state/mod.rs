@@ -12,6 +12,9 @@ pub mod menus;
 
 pub mod tooltip;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod titlebar;
+
 pub mod tree;
 
 pub mod measurement;

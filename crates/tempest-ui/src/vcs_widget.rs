@@ -143,9 +143,9 @@ impl Foundation {
             .items_center()
             .gap(length(s.space.step_1_5))
             .text_color(color(c.text_secondary))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(clickable, |el| {
                 el.hover(|style| style.bg(color(c.fill_hover)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(OpenBranchWidget), cx)
                     })

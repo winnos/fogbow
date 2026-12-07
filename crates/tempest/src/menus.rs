@@ -29,6 +29,12 @@ pub fn install(cx: &mut App) {
             let _ = w.update(cx, |_, w, _| w.zoom_window());
         }
     });
+    #[cfg(target_os = "macos")]
+    cx.on_action::<actions::TitlebarDoubleClick>(|_, cx| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, w, _| actions::handle_titlebar_double_click(w));
+        }
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
