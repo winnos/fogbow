@@ -58,6 +58,7 @@ No dependency licence is replaced by Tempest's own licence.
 | tree-sitter-toml-ng | 0.7.0 | MIT | [source](https://crates.io/crates/tree-sitter-toml-ng/0.7.0) |
 | tree-sitter-yaml | 0.7.2 | MIT | [source](https://crates.io/crates/tree-sitter-yaml/0.7.2) |
 | tree-sitter-md | 0.5.4 | MIT | [source](https://crates.io/crates/tree-sitter-md/0.5.4) |
+| tree-sitter-rust | 0.24.2 | MIT | [source](https://crates.io/crates/tree-sitter-rust/0.24.2) |
 | Tokio | 1.54.1 | MIT | [source](https://crates.io/crates/tokio/1.54.1) |
 | ureq | 3.5.1 | MIT OR Apache-2.0 | [source](https://crates.io/api/v1/crates/ureq/3.5.1/download) |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | [source](https://crates.io/api/v1/crates/rustls/0.23.46/download) |
@@ -69,6 +70,9 @@ No dependency licence is replaced by Tempest's own licence.
 | alacritty_terminal | 0.26.0 | Apache-2.0 | [source](https://crates.io/crates/alacritty_terminal/0.26.0) |
 
 The toolkit also brings Ropey 2.0.0-beta.1 (MIT OR Apache-2.0).
+The Markdown highlight query in `crates/tempest-syntax/src/markdown.scm` shares
+only grammar node and capture names with the tree-sitter-md 0.5.4 highlight
+queries (MIT, by MDeiml).
 The exceptions listed above remain exact-version exceptions; this inventory
 adds no allowlist entry or exception. No Zed GPL editor source is copied into
 Tempest. The permitted toolkit crates keep their own Apache-2.0 licences.
