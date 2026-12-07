@@ -1132,3 +1132,30 @@ fn outside_paths_are_refused_for_reads_and_writes_without_asking_in_both_modes()
         }
     });
 }
+
+#[test]
+fn stopping_a_stalled_initialize_reaps_the_agent_and_finishes_the_turn() {
+    run(async {
+        let fake = Fake::scenario(json!([
+            {"ignore_term": true},
+            start_steps()[0],
+            {"wait_for_file": "{ROOT}/release"}
+        ]));
+        let mut config = fake.config();
+        config.stop_timeout = Duration::from_millis(500);
+        let (session, mut events) = session::start(config).unwrap();
+        prompt(&session, "Stop during initialize");
+        while !fs::read_to_string(&fake.log).is_ok_and(|log| log.contains("\"initialize\"")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let first = fake.log().remove(0);
+        assert!(session.interrupt());
+        let event = timeout(Duration::from_millis(500), next(&mut events)).await;
+        assert_eq!(
+            event.expect("Stop elapsed while initialize was stalled"),
+            AgentEvent::TurnEnd(TurnEnd::Cancelled)
+        );
+        assert_reaped(&first);
+        session.shutdown().await;
+    });
+}

@@ -145,6 +145,14 @@ impl AgentProcess {
         self.shutdown_with_grace(false).await
     }
 
+    pub(crate) async fn kill_now(&mut self) -> io::Result<ExitStatus> {
+        self.stdin.take();
+        if let Some(leader) = &self.leader.0 {
+            leader.kill_group();
+        }
+        self.wait().await
+    }
+
     async fn shutdown_with_grace(&mut self, stdin_grace: bool) -> io::Result<ExitStatus> {
         self.stdin.take();
         if self.status.is_none() && (!stdin_grace || !self.exits_within(STDIN_GRACE).await?) {

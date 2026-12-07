@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import signal
 import sys
 import time
 
@@ -30,6 +31,8 @@ with log.open("a", buffering=1) as events:
         elif "hold" in step:
             for line in sys.stdin:
                 print(json.dumps({"received": json.loads(line)}), file=events)
+        elif "ignore_term" in step:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         elif "write" in step:
             spec = step["write"]
             pathlib.Path(spec["path"]).write_text(spec["text"])

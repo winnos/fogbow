@@ -67,7 +67,10 @@ struct Worker {
 
 enum End {
     Close(bool),
-    Restart(Option<String>),
+    Restart {
+        resume: Option<String>,
+        interrupted_open: bool,
+    },
 }
 
 enum PromptEnd {
@@ -85,9 +88,19 @@ impl Worker {
                 End::Close(immediate) => {
                     return connection.close(immediate, Some(&self.events)).await;
                 }
-                End::Restart(resume) => {
-                    let status = connection.close(true, None).await;
-                    self.emit(AgentEvent::TurnEnd(TurnEnd::StoppedRestarted));
+                End::Restart {
+                    resume,
+                    interrupted_open,
+                } => {
+                    let (status, footer) = if interrupted_open {
+                        (connection.abort().await, TurnEnd::Cancelled)
+                    } else {
+                        (
+                            connection.close(true, None).await,
+                            TurnEnd::StoppedRestarted,
+                        )
+                    };
+                    self.emit(AgentEvent::TurnEnd(footer));
                     self.config.resume = resume;
                     prompt = self.wait_for_prompt().await;
                     if prompt.is_none() {
@@ -124,11 +137,32 @@ impl Worker {
     async fn run_connection(
         &mut self,
         connection: &mut Connection,
-        mut prompt: Option<Vec<PromptPart>>,
+        prompt: Option<Vec<PromptPart>>,
     ) -> End {
-        let opened = futures::select_biased! {
-            immediate = (&mut self.closing).fuse() => return End::Close(immediate.unwrap_or(false)),
-            ready = timeout(self.config.initialize_timeout, connection.open(&self.config)).fuse() => ready,
+        let mut prompts = VecDeque::from_iter(prompt);
+        let opened = {
+            let mut opening = pin!(
+                timeout(
+                    self.config.initialize_timeout,
+                    connection.open(&self.config)
+                )
+                .fuse()
+            );
+            loop {
+                futures::select_biased! {
+                    immediate = (&mut self.closing).fuse() => return End::Close(immediate.unwrap_or(false)),
+                    command = self.commands.recv().fuse() => match command {
+                        Some(Command::Prompt(parts)) => prompts.push_back(parts),
+                        Some(Command::Interrupt) => return End::Restart {
+                            resume: self.config.resume.clone(),
+                            interrupted_open: true,
+                        },
+                        Some(Command::Decide(..)) => {}
+                        None => return End::Close(false),
+                    },
+                    ready = opening.as_mut() => break ready,
+                }
+            }
         };
         let open = match opened {
             Ok(Ok(open)) => open,
@@ -146,7 +180,7 @@ impl Worker {
             can_load: open.can_load,
         });
         loop {
-            let parts = if let Some(parts) = prompt.take() {
+            let parts = if let Some(parts) = prompts.pop_front() {
                 parts
             } else {
                 futures::select_biased! {
@@ -177,7 +211,12 @@ impl Worker {
                 PromptEnd::Finished => {}
                 PromptEnd::Disconnected => return End::Close(false),
                 PromptEnd::Close(immediate) => return End::Close(immediate),
-                PromptEnd::Restart => return End::Restart(open.can_load.then_some(open.id)),
+                PromptEnd::Restart => {
+                    return End::Restart {
+                        resume: open.can_load.then_some(open.id),
+                        interrupted_open: false,
+                    };
+                }
             }
         }
     }
@@ -483,6 +522,12 @@ impl Connection {
                 }
             }
         }
+    }
+
+    async fn abort(mut self) -> Option<ExitStatus> {
+        self.router.close();
+        // An unopened connection cannot negotiate a turn cancellation.
+        self.process.kill_now().await.ok()
     }
 
     async fn close(mut self, immediate: bool, events: Option<&Events>) -> Option<ExitStatus> {
