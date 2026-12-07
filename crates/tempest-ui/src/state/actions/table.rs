@@ -345,6 +345,7 @@ macro_rules! action_table {
             CopyRustAnalyzerInstallCommand, "CopyRustAnalyzerInstallCommand", "Copy rust-analyzer Install Command", Some("Copy"), None, 3, Some(|context| context.rust_analyzer_install_available), false;
             RustSettings, "RustSettings", "Rust Settings…", None, None, 3, Some(always), true;
             RunAllTests, "RunAllTests", "Run All Tests", None, None, 5, Some(|context| context.can_run_all_cargo_tests), true;
+            AgentChat, "AgentChat", "Agent Chat", None, None, 6, Some(always), true;
         }
     };
 }

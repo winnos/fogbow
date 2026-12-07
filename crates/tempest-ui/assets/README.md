@@ -87,6 +87,7 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/coffee.svg | https://unpkg.com/lucide-static@1.74.0/icons/coffee.svg | lucide-static 1.74.0 | 0c883e2f86b87fc1ef9cb546740bd81b70a71eda51b166f27f41bd5bff94c822 | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/plug.svg | https://unpkg.com/lucide-static@1.74.0/icons/plug.svg | lucide-static 1.74.0 | 9a41f9c30365601b0c686249f58abb273bc116e588378aec3f51d72a58e4a627 | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/activity.svg | https://unpkg.com/lucide-static@1.74.0/icons/activity.svg | lucide-static 1.74.0 | 6b124485839168329d4cec47aebccfaa6b7268c1f932cc99cc4dacc81e970cdf | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/bot.svg | https://unpkg.com/lucide-static@1.74.0/icons/bot.svg | lucide-static 1.74.0 | f84b5ac77ddbbef0969b8d05b702b3d27c96fecae305d307b2d1f240c09422ab | ISC; stroke-width 2 → 1.5 only |
 
 ## Tempest brand
 

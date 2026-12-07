@@ -784,6 +784,30 @@ fn saved_dock_file(directory: &std::path::Path, project: &std::path::Path) -> st
     directory.join("layout/v1").join(format!("{key}.json"))
 }
 
+#[test]
+fn agent_chat_defaults_to_the_right_and_round_trips_with_a_stable_id() {
+    use crate::state::{dock::Docks, dock_layout::LayoutWriter, focus::FocusState};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut docks = Docks::new(248., 304.);
+    let defaults = docks.layout(|_| true);
+    assert_eq!(docks.side_of(ToolWindowId::AgentChat), Side::Right);
+    let (writer, _) = LayoutWriter::load(directory.path(), &root, defaults.clone());
+    docks.show(ToolWindowId::AgentChat, &mut FocusState::default(), |_| {
+        true
+    });
+    writer.write(1, &docks.layout(|_| true)).unwrap();
+
+    let raw = std::fs::read(saved_dock_file(directory.path(), &root)).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(saved["docks"]["right"]["active"], "agent-chat");
+    let (_, restored) = LayoutWriter::load(directory.path(), &root, defaults);
+    let mut restarted = Docks::new(248., 304.);
+    restarted.restore(restored.unwrap(), |_| true);
+    assert!(restarted.showing(ToolWindowId::AgentChat));
+}
+
 fn persisted_shell(
     root: &std::path::Path,
     support: &std::path::Path,

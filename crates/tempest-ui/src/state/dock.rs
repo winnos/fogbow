@@ -23,6 +23,7 @@ pub enum ToolWindowId {
     Coverage,
     Bookmarks,
     Todo,
+    AgentChat,
 }
 
 pub struct ToolWindowSpec {
@@ -153,6 +154,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         target: "dock-tab-todo",
         empty: "No TODO items",
     },
+    ToolWindowSpec {
+        id: ToolWindowId::AgentChat,
+        action: ActionId::AgentChat,
+        title: "Agent Chat",
+        target: "dock-tab-agent-chat",
+        empty: "No conversation yet",
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -263,6 +271,7 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::NpmScripts, Side::Right),
     (ToolWindowId::Structure, Side::Left),
     (ToolWindowId::Coverage, Side::Right),
+    (ToolWindowId::AgentChat, Side::Right),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -729,7 +738,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 17);
+        assert_eq!(TOOL_WINDOWS.len(), 18);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

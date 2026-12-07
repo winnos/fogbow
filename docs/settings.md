@@ -609,6 +609,7 @@ expanded when recent projects are available.
 | `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
 | `RustSettings` | Rust Settings… | Unbound | Built |
 | `RunAllTests` | Run All Tests | Unbound | Built |
+| `AgentChat` | Agent Chat | Unbound | Built |
 
 <!-- /actions -->
 
