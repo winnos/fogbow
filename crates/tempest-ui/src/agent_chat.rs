@@ -465,7 +465,20 @@ impl Foundation {
                             .text_color(color(a.theme.color.text_primary))
                             .child(selected.name),
                     )
-                    .child("No conversation yet")
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(length(a.scales.space.step_1))
+                            .child("No conversation yet")
+                            .child(
+                                div()
+                                    .debug_selector(|| "agent-chat-empty-hint".into())
+                                    .text_size(length(a.scales.typography.ui_sm.size))
+                                    .line_height(length(a.scales.typography.ui_sm.line))
+                                    .child("Ask about the current file · type @ to add files"),
+                            ),
+                    )
                     .into_any_element(),
                 Some(Located::NotInstalled(_)) => section
                     .debug_selector(|| "agent-chat-not-installed".into())

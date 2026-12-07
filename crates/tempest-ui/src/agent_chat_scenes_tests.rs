@@ -30,6 +30,7 @@ mod fixture {
 struct SceneText {
     home: Option<String>,
     rendered_home: AtomicBool,
+    rendered_empty_hint: AtomicBool,
 }
 
 impl gpui::PlatformTextSystem for SceneText {
@@ -89,6 +90,9 @@ impl gpui::PlatformTextSystem for SceneText {
         if self.home.as_ref().is_some_and(|home| text.contains(home)) {
             self.rendered_home.store(true, Ordering::Relaxed);
         }
+        if text == "Ask about the current file · type @ to add files" {
+            self.rendered_empty_hint.store(true, Ordering::Relaxed);
+        }
         gpui::NoopTextSystem.layout_line(text, size, runs)
     }
 
@@ -101,7 +105,12 @@ impl gpui::PlatformTextSystem for SceneText {
     }
 }
 
-fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[&'static str]) {
+fn scene(
+    name: &str,
+    kind: AgentChatScene,
+    appearance: Appearance,
+    selectors: &[&'static str],
+) -> bool {
     assert_eq!(
         scenes::find(name).unwrap().steps,
         [Step::ShowShell, Step::MainTree, Step::AgentChat(kind)]
@@ -109,6 +118,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     let text = Arc::new(SceneText {
         home: std::env::var("HOME").ok().filter(|home| !home.is_empty()),
         rendered_home: AtomicBool::new(false),
+        rendered_empty_hint: AtomicBool::new(false),
     });
     let mut cx =
         TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text.clone());
@@ -271,6 +281,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     let exits = owner.update(&mut visual, |view, _| view.shutdown_agent_chats());
     futures::executor::block_on(futures::future::join_all(exits));
     cx.quit();
+    text.rendered_empty_hint.load(Ordering::Relaxed)
 }
 
 #[test]
@@ -282,6 +293,18 @@ fn empty_scene_reaches_idle() {
             appearance,
             &["agent-chat-empty", "agent-chat-composer"],
         );
+    }
+}
+
+#[test]
+fn empty_scene_renders_the_file_mention_hint() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        assert!(scene(
+            "agent-chat-empty",
+            AgentChatScene::Empty,
+            appearance,
+            &["agent-chat-empty"],
+        ));
     }
 }
 
