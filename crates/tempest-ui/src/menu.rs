@@ -1546,10 +1546,10 @@ mod tests {
         use super::*;
 
         let names = ["jest-sample", "cypress-sample", "karma-sample"];
-        // Reproduce the screenshot checkout path even when tests run in a shorter checkout.
-        let fixtures = std::env::home_dir()
-            .unwrap_or_else(|| "/".into())
-            .join("projects/workspaces/tempest-checkout/samples/fixtures");
+        // A long fixed path makes the parent paths truncate on every machine.
+        let fixtures = std::path::PathBuf::from(
+            "/Users/test/projects/workspaces/tempest-checkout/samples/fixtures",
+        );
         let config = tempfile::tempdir().unwrap();
 
         init(cx);
