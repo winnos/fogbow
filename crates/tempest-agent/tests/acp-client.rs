@@ -305,8 +305,8 @@ fn approval_and_rejection_choose_only_the_matching_once_option() {
 
 #[test]
 fn outside_edit_permissions_are_reported_and_refused_in_both_modes() {
-    run(async {
-        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+    for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+        run(async {
             for second_path in [false, true] {
                 let path = "{ROOT}/link-out/existing.txt";
                 let mut steps = fixture("permission-diff");
@@ -349,14 +349,14 @@ fn outside_edit_permissions_are_reported_and_refused_in_both_modes() {
                     "external fixture"
                 );
             }
-        }
-    });
+        });
+    }
 }
 
 #[test]
 fn a_permission_without_allow_once_is_rejected_or_cancelled_in_both_modes() {
-    run(async {
-        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+    for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+        run(async {
             for has_reject_once in [true, false] {
                 let mut steps = fixture("permission-plain");
                 if !has_reject_once {
@@ -391,8 +391,8 @@ fn a_permission_without_allow_once_is_rejected_or_cancelled_in_both_modes() {
                 );
                 finish_turn(session, &mut events).await;
             }
-        }
-    });
+        });
+    }
 }
 
 #[test]
