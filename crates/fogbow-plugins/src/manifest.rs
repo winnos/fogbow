@@ -303,11 +303,37 @@ struct RawManifest {
     contributes: JsonObject<RawContributes>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RawEngines {
-    #[serde(alias = "tempest")]
     fogbow: String,
+}
+
+impl<'de> Deserialize<'de> for RawEngines {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keys {
+            #[serde(default, deserialize_with = "present")]
+            fogbow: Option<Value>,
+            #[serde(rename = "tempest")] // Engine key under the former name.
+            legacy: Option<Value>,
+        }
+
+        fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(deserializer).map(Some)
+        }
+
+        let keys = Keys::deserialize(deserializer)?;
+        let range = keys
+            .fogbow
+            .or(keys.legacy)
+            .ok_or_else(|| D::Error::missing_field("fogbow"))?;
+        Ok(Self {
+            fogbow: String::deserialize(range).map_err(D::Error::custom)?,
+        })
+    }
 }
 
 #[derive(Deserialize)]

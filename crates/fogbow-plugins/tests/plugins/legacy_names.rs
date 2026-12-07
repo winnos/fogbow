@@ -30,13 +30,21 @@ fn legacy_manifest_name_loads_through_discovery() {
 }
 
 #[test]
-fn legacy_engine_key_loads_and_both_keys_are_rejected() {
+fn legacy_engine_key_loads_and_current_key_takes_precedence() {
     let mut manifest = plugin_manifest(ID);
     manifest["engines"] = json!({"tempest": "^0.1.0"});
     let dir = plugin_dir(&manifest);
     assert_eq!(load(dir.path(), Source::User).unwrap().engine, "^0.1.0");
 
-    manifest["engines"]["fogbow"] = json!("^0.1.0");
+    manifest["engines"]["fogbow"] = json!(">=0.1.0");
+    write_manifest(dir.path(), &manifest);
+    assert_eq!(load(dir.path(), Source::User).unwrap().engine, ">=0.1.0");
+
+    manifest["engines"]["tempest"] = json!(3);
+    write_manifest(dir.path(), &manifest);
+    assert_eq!(load(dir.path(), Source::User).unwrap().engine, ">=0.1.0");
+
+    manifest["engines"] = json!({"fogbow": null, "tempest": "^0.1.0"});
     write_manifest(dir.path(), &manifest);
     assert!(matches!(
         load(dir.path(), Source::User).unwrap_err().as_slice(),

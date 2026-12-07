@@ -16,7 +16,8 @@ plugin. If `main` is present, supply both `command` and `args`, even when the
 argument list is empty.
 
 For compatibility with the former name Tempest, ship both `fogbow-plugin.json` with `engines.fogbow` and `tempest-plugin.json` with `engines.tempest`.
-Fogbow prefers the current filename and rejects a manifest with both engine keys.
+Fogbow prefers the current filename. When both engine keys are present,
+`engines.fogbow` takes precedence.
 
 ```json
 {
