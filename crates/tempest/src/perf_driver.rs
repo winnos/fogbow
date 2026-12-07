@@ -3685,6 +3685,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-frameworks" => Some(run_frameworks),
         "perf-python-typing" => Some(run_python_typing),
         "perf-rust" => Some(run_rust),
+        "perf-agent-chat" => Some(run_agent_chat),
         _ => None,
     }
 }
@@ -4423,6 +4424,60 @@ fn run_debug_console<'a>(
     })
 }
 
+fn run_agent_chat<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::AgentChatReadings;
+
+    Box::pin(async move {
+        let deltas = measurement::perf_agent_chat_deltas();
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_agent_chat(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Agent Chat fixture"));
+        })
+        .expect("Agent Chat perf window");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        for (batch, delta) in deltas.into_iter().enumerate() {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, window, cx| view.stream_perf_agent_chat(delta, window, cx),
+                || {
+                    measurement::record(|m| m.agent_chat.as_ref().unwrap().stream_ms.len() > batch)
+                        .unwrap_or(false)
+                },
+                "a submitted Agent Chat output batch",
+            )
+            .await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for step in 0..AgentChatReadings::SCROLL_SAMPLES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.scroll_perf_agent_chat(step % 2 == 1, cx),
+                || {
+                    measurement::record(|m| m.agent_chat.as_ref().unwrap().scroll_ms.len() > step)
+                        .unwrap_or(false)
+                },
+                "a submitted Agent Chat scroll frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_agent_chat()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Agent Chat perf shutdown");
+    })
+}
+
 fn run_debug_attach_picker<'a>(
     view: &'a Entity<Foundation>,
     cx: &'a mut gpui::AsyncWindowContext,
@@ -4541,6 +4596,32 @@ fn the_in_memory_driver_routes_perf_debug_console_to_its_workload() {
         run,
         run_debug_console as InMemoryWorkload
     ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_agent_chat_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-agent-chat").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Agent Chat driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_agent_chat as InMemoryWorkload
+    ));
+    use tempest_ui::state::{markdown::INPUT_LIMIT, measurement::AgentChatReadings as Readings};
+    let deltas = measurement::perf_agent_chat_deltas();
+    let growth = Readings::STREAM_BATCHES - Readings::FENCE_GROWTH_BATCHES;
+    assert!(
+        deltas[..growth]
+            .iter()
+            .all(|delta| (1..=40).contains(&delta.len()))
+    );
+    assert!(
+        deltas[growth..]
+            .iter()
+            .all(|delta| (1..=5).contains(&delta.len()))
+    );
+    let reply = deltas.concat();
+    let tail = reply[reply.rfind("```rust\n").unwrap()..].len();
+    assert!((15_000..INPUT_LIMIT).contains(&tail));
 }
 
 #[test]

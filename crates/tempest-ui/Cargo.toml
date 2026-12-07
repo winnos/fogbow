@@ -47,17 +47,18 @@ tempest-npm = { path = "../tempest-npm" }
 nodejs-semver.workspace = true
 tempest-audit = { path = "../tempest-audit" }
 tempest-python = { path = "../tempest-python" }
+tempest-agent = { path = "../tempest-agent" }
+sha2.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSFileManager", "NSLocale", "NSURL", "NSError", "NSString"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDictionary", "NSFileManager", "NSLocale", "NSURL", "NSError", "NSString", "NSUserDefaults", "NSValue"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
 
 [dev-dependencies]
 tempest-text = { path = "../tempest-text", features = ["test-support"] }
 tempest-syntax = { path = "../tempest-syntax", features = ["test-support"] }
 tempfile = "=3.27.0"
-sha2 = "=0.10.9"
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

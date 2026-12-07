@@ -263,6 +263,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         JumpToBookmark8,
         JumpToBookmark9,
         CopyRustAnalyzerInstallCommand,
+        CopyAgentInstallCommand,
     ]
     .into_iter()
     .collect();
@@ -438,6 +439,8 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         ToggleFullScreen,
         QuickSwitch,
         RustSettings,
+        AgentChat,
+        AgentsSettings,
     ]
     .into_iter()
     .collect();
@@ -493,6 +496,8 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         ToggleFullScreen,
         QuickSwitch,
         RustSettings,
+        AgentChat,
+        AgentsSettings,
     ]
     .into_iter()
     .collect();
@@ -1314,6 +1319,27 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
                 .chain([RunTestsInFile, RunAllTests])
                 .collect(),
         ),
+        (
+            ActionContext {
+                agent_install_available: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([CopyAgentInstallCommand])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                agent_chat_available: true,
+                document_has_selection: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([AskAgentAboutSelection])
+                .collect(),
+        ),
     ];
     (live, cases)
 }
@@ -1516,6 +1542,8 @@ fn enabled_rule_table() {
             PythonSettings,
             CopyRustAnalyzerInstallCommand,
             RunAllTests,
+            CopyAgentInstallCommand,
+            AskAgentAboutSelection,
         ]))
         .copied()
         .collect()
@@ -1949,6 +1977,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CopyRustAnalyzerInstallCommand,
         RustSettings,
         RunAllTests,
+        AgentChat,
+        CopyAgentInstallCommand,
+        AskAgentAboutSelection,
+        AgentsSettings,
     ];
     assert_eq!(
         ACTIONS

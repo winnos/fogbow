@@ -4,6 +4,7 @@ mod history;
 mod plan;
 mod preview;
 
+pub(crate) use apply::write_agent_file;
 pub use apply::{Application, ApplyError, SaveRequest};
 pub(crate) use apply::{CompletedRename, RenameBaseline, SaveCompletion};
 pub use history::{Direction, Entry, WorkspaceHistory};

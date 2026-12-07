@@ -2601,6 +2601,161 @@ impl crate::foundation::Foundation {
     }
 }
 
+impl crate::foundation::Foundation {
+    pub fn begin_perf_agent_chat(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{dock::ToolWindowId, markdown};
+        use tempest_agent::event::{AgentEvent, TurnEnd};
+
+        let mut readings = crate::state::measurement::AgentChatReadings::default();
+        readings.render_thread_parses = markdown::AGENT_PARSE_CALLS.get();
+        readings.render_thread_highlights = markdown::AGENT_HIGHLIGHT_CALLS.get();
+        record(|m| m.agent_chat = Some(readings))?;
+        let conversation = &mut self.agent_chat.active.conversation;
+        for index in 0..250 {
+            assert!(conversation.begin_turn(format!("Review step {}", index + 1), Vec::new()));
+            conversation.apply([
+                AgentEvent::TextDelta("The check passed.".into()),
+                AgentEvent::TurnEnd(TurnEnd::EndTurn),
+            ]);
+        }
+        assert!(conversation.begin_turn("Summarize the implementation".into(), Vec::new()));
+        self.start_next_agent_parse(window, cx);
+        if !self.dock.showing(ToolWindowId::AgentChat) {
+            self.toggle_tool_window(ToolWindowId::AgentChat, window, cx);
+        }
+        cx.notify();
+        Some(())
+    }
+
+    pub fn stream_perf_agent_chat(
+        &mut self,
+        delta: String,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        record(|m| m.agent_chat.as_mut().unwrap().request_stream(now()));
+        self.apply_agent_chat_events(
+            [tempest_agent::event::AgentEvent::TextDelta(delta)],
+            window,
+            cx,
+        );
+    }
+
+    pub fn scroll_perf_agent_chat(&self, bottom: bool, cx: &mut gpui::Context<Self>) {
+        let rows = &self.agent_chat.active.conversation.rows;
+        record(|m| m.agent_chat.as_mut().unwrap().request_scroll(now(), bottom));
+        if bottom {
+            rows.set_follow_mode(gpui::FollowMode::Tail);
+        } else {
+            rows.scroll_to(gpui::ListOffset::default());
+        }
+        cx.notify();
+    }
+
+    pub fn finish_perf_agent_chat(&self) -> Result<(), &'static str> {
+        use crate::state::{markdown, measurement::AgentChatReadings as Readings};
+
+        record(|m| {
+            let readings = m
+                .agent_chat
+                .as_mut()
+                .ok_or("missing Agent Chat measurements")?;
+            readings.render_thread_parses =
+                markdown::AGENT_PARSE_CALLS.get() - readings.render_thread_parses;
+            readings.render_thread_highlights =
+                markdown::AGENT_HIGHLIGHT_CALLS.get() - readings.render_thread_highlights;
+            if readings.item_count < 500
+                || readings.stream_ms.len() != Readings::STREAM_BATCHES
+                || readings.scroll_ms.len() != Readings::SCROLL_SAMPLES
+                || readings.coloured_tail_samples == 0
+            {
+                return Err("incomplete Agent Chat workload");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
+pub fn perf_agent_chat_deltas() -> Vec<String> {
+    use crate::state::{markdown::INPUT_LIMIT, measurement::AgentChatReadings as Readings};
+
+    let mut reply = String::new();
+    let examples = [
+        ("rust", "let total = items.iter().count();\n"),
+        ("python", "total = sum(item.value for item in items)\n"),
+        (
+            "typescript",
+            "const total = items.map(item => item.value);\n",
+        ),
+        ("toml", "# Example configuration for a local application\n"),
+    ];
+    for round in 1..=10 {
+        for (language, line) in examples {
+            reply.push_str(&format!(
+                "## Example {round}\n\n- Review the input\n- Check the output\n\n```{language}\n"
+            ));
+            reply.push_str(&line.repeat(36));
+            reply.push_str("```\n\n");
+        }
+    }
+    let bulk_batches = Readings::STREAM_BATCHES - Readings::FENCE_GROWTH_BATCHES;
+    let near_limit = INPUT_LIMIT - 1_400;
+    let mut tail = String::from("```rust\n");
+    let line = "let output = input.iter().map(|entry| entry.value).collect::<Vec<_>>();\n";
+    while tail.len() + line.len() < near_limit {
+        tail.push_str(line);
+    }
+    tail.push_str("//");
+    tail.push_str(&"a".repeat(near_limit - tail.len()));
+
+    // Fill the remaining bulk with one fence above the parse cap.
+    let bulk_bytes = bulk_batches * 40;
+    reply.push_str("```text\n");
+    let close = "\n```\n\n";
+    let plain_bytes = bulk_bytes - reply.len() - close.len() - tail.len();
+    assert!(plain_bytes > INPUT_LIMIT);
+    // Short lines keep the plain fallback representative of a real reply.
+    let plain_line = "Output from a repeated implementation check completed successfully.\n";
+    let plain = plain_line.repeat(plain_bytes.div_ceil(plain_line.len()));
+    reply.push_str(&plain[..plain_bytes]);
+    reply.push_str(close);
+    reply.push_str(&tail);
+
+    let mut deltas = reply
+        .as_bytes()
+        .chunks(40)
+        .map(|bytes| {
+            std::str::from_utf8(bytes)
+                .expect("ASCII workload")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    for batch in 0..Readings::FENCE_GROWTH_BATCHES {
+        deltas.push("a".repeat(batch % 5 + 1));
+    }
+    assert_eq!(deltas.len(), Readings::STREAM_BATCHES);
+    deltas
+}
+
+pub(crate) fn agent_chat_perf_active() -> bool {
+    record(|m| m.agent_chat.is_some()).unwrap_or(false)
+}
+
+pub(crate) fn agent_chat_perf_painted(items: usize, bottom: bool, coloured_tail: bool) {
+    let painted = now();
+    record(|m| {
+        if let Some(readings) = &mut m.agent_chat {
+            readings.painted(painted, items, bottom, coloured_tail);
+        }
+    });
+}
+
 pub(crate) fn debug_console_perf_paint(
     rows: usize,
     scroll: &gpui::UniformListScrollHandle,

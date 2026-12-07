@@ -1,0 +1,6 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    # Placeholder. Replace this URL in the publication plan's P5 follow-up commit.
+    url: https://github.com/OWNER/NEW-REPO/security/advisories/new
+    about: Please report vulnerabilities privately, as described in SECURITY.md.

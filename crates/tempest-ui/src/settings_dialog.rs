@@ -35,7 +35,7 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::CodeVision, &[Page::CodeVision]),
     (Group::Scopes, &[Page::Scopes]),
     (Group::Frameworks, &[Page::Frameworks]),
-    (Group::Tools, &[Page::FileWatchers]),
+    (Group::Tools, &[Page::FileWatchers, Page::Agents]),
 ];
 
 #[cfg(test)]
@@ -226,6 +226,9 @@ impl Foundation {
         if page == Page::Rust {
             self.load_rust_settings();
         }
+        if page == Page::Agents {
+            self.load_agent_settings();
+        }
         self.load_scope_settings();
         self.focus_region(FocusRegion::Query, window, cx);
         if self.text_target().is_some() {
@@ -305,6 +308,7 @@ impl Foundation {
         let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
         let python = self.settings_dialog.as_ref().unwrap().page == Page::Python;
         let rust = self.settings_dialog.as_ref().unwrap().page == Page::Rust;
+        let agents = self.settings_dialog.as_ref().unwrap().page == Page::Agents;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
@@ -346,6 +350,10 @@ impl Foundation {
             "tab" if python => return true,
             _ if rust && (input.is_none() || matches!(key.key.as_str(), "enter" | "tab")) => {
                 self.rust_settings_key(key, window, cx);
+                return true;
+            }
+            _ if agents && (input.is_none() || matches!(key.key.as_str(), "enter" | "tab")) => {
+                self.agent_settings_key(key, window, cx);
                 return true;
             }
             "enter" if input.is_some() => {
@@ -429,6 +437,7 @@ impl Foundation {
             Page::FileWatchers => self.settings_watchers_page(a, cx),
             Page::Python => self.python_settings_page(a, cx),
             Page::Rust => self.rust_settings_page(a, cx),
+            Page::Agents => self.agent_settings_page(a, cx),
         };
         Some(
             div()
@@ -1080,6 +1089,7 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
         Page::Python => ("Python", "settings-python"),
         Page::Rust => ("Rust", "settings-rust"),
+        Page::Agents => ("Agents", "settings-agents"),
     }
 }
 
@@ -1121,6 +1131,9 @@ fn settings_page_row(
             }
             if page == Page::Rust {
                 this.load_rust_settings();
+            }
+            if page == Page::Agents {
+                this.load_agent_settings();
             }
             this.load_scope_settings();
             this.input.line_bounds = None;

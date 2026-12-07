@@ -2568,6 +2568,75 @@ class DebugConsoleTests(unittest.TestCase):
         ])
 
 
+class AgentChatTests(unittest.TestCase):
+    def record(self):
+        return {'agent_chat': {
+            'complete': True, 'item_count': 500, 'coloured_tail_samples': 200,
+            'render_thread_parses': 0, 'render_thread_highlights': 0,
+            'tail_follow_held': True, 'stream_frames_over_budget': 1,
+            'stream_ms': [8] * 199 + [17], 'scroll_ms': [12] * 300,
+        }}
+
+    def test_explicit_in_memory_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-agent-chat', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'chat', 'perf-agent-chat']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-agent-chat'])
+        self.assertGreater(perf.process_limit('perf-agent-chat', False), 210)
+
+    def test_both_p95_readings_and_the_streaming_budget_count(self):
+        self.assertEqual(perf.agent_chat_readings(self.record()), {
+            'agent_chat_stream_frame_p95': 8,
+            'agent_chat_scroll_frame_p95': 12,
+            'agent_chat_stream_frames_over_budget': 1,
+        })
+
+    def test_missing_fields_and_incomplete_workloads_are_invalid(self):
+        for field, value, error in [
+            ('complete', False, 'completed workload'),
+            ('item_count', 499, 'item_count'),
+            ('coloured_tail_samples', 0, 'coloured_tail_samples'),
+            ('render_thread_parses', 1, 'render_thread_parses'),
+            ('render_thread_highlights', 1, 'render_thread_highlights'),
+            ('tail_follow_held', False, 'tail_follow_held'),
+            ('stream_frames_over_budget', 0, 'stream_frames_over_budget'),
+            ('stream_ms', [2] * 199, 'agent_chat_stream_frame_p95'),
+            ('scroll_ms', [2] * 299, 'agent_chat_scroll_frame_p95'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                del record['agent_chat'][field]
+                with self.assertRaisesRegex(RuntimeError, error):
+                    perf.agent_chat_readings(record)
+                record['agent_chat'][field] = value
+                with self.assertRaisesRegex(RuntimeError, error):
+                    perf.agent_chat_readings(record)
+
+    def test_frame_budget_miss_is_visible_even_when_streaming_p95_meets_its_limit(self):
+        rows, missed = perf.compare({}, perf.agent_chat_readings(self.record()))
+        self.assertTrue(missed)
+        self.assertEqual([row for row in rows if row.startswith('agent_chat_')], [
+            'agent_chat_stream_frame_p95 | 10 ms | 8.000 ms | met',
+            'agent_chat_stream_frames_over_budget | 0 frames | 1 frames | missed',
+            'agent_chat_scroll_frame_p95 | informational | 12.000 ms | informational; above report threshold 10 ms',
+        ])
+
+    def test_streaming_p95_miss_is_visible_even_when_no_frame_exceeds_budget(self):
+        record = self.record()
+        record['agent_chat'].update(stream_ms=[11] * 200, stream_frames_over_budget=0)
+        rows, missed = perf.compare({}, perf.agent_chat_readings(record))
+        self.assertTrue(missed)
+        self.assertIn('agent_chat_stream_frame_p95 | 10 ms | 11.000 ms | missed', rows)
+
+    def test_streaming_meets_both_limits_at_the_boundary(self):
+        record = self.record()
+        record['agent_chat'].update(stream_ms=[10] * 199 + [16.7], stream_frames_over_budget=0)
+        _, missed = perf.compare({}, perf.agent_chat_readings(record))
+        self.assertFalse(missed)
+
+
 class DebugAttachPickerTests(unittest.TestCase):
     def record(self):
         return {'debug_attach_picker': {

@@ -1,0 +1,15 @@
+[
+  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"tempest","title":"Tempest","version":"{VERSION}"}}}},
+  {"send":{"id":1,"result":{"protocolVersion":1}}},
+  {"expect":{"id":2,"method":"session/new","params":{"cwd":"{ROOT}","mcpServers":[]}}},
+  {"send":{"id":2,"result":{"sessionId":"sess-fixture-0001"}}},
+  {"expect":{"id":3,"method":"session/prompt","params":{"sessionId":"sess-fixture-0001","prompt":[{"type":"text","text":"Edit"}]}}},
+  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Before."}}}}},
+  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"tool_call","toolCallId":"tool-fixture","kind":"edit","title":"Edit fixture","locations":[{"path":"{ROOT}/note.txt"}],"content":[{"type":"diff","path":"{ROOT}/note.txt","oldText":"before\n","newText":"proposed\n"}]}}}},
+  {"wait_for_file":"{ROOT}/snapshot-ready"},
+  {"write":{"path":"{ROOT}/note.txt","text":"after\n"}},
+  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-fixture","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Applied."}}]}}}},
+  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"After."}}}}},
+  {"send":{"id":3,"result":{"stopReason":"end_turn"}}},
+  {"hold":true}
+]

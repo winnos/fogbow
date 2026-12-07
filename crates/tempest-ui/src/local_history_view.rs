@@ -996,7 +996,7 @@ impl Foundation {
                         } else {
                             "Loading diff…"
                         },
-                        can_revert.then(|| history_change_controls(id, stamp, cx)),
+                        can_revert.then(|| super::ChangeControl::Rows(history_change_controls(id, stamp, cx))),
                         cx,
                     ),
                 )),
@@ -1941,7 +1941,7 @@ fn history_change_controls(
     id: DocumentId,
     stamp: u64,
     cx: &Context<Foundation>,
-) -> super::ChangeControl {
+) -> super::RowControl {
     let owner = cx.entity().downgrade();
     Box::new(move |index, cx| {
         let entity = owner.upgrade()?;

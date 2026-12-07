@@ -1,6 +1,7 @@
 use gpui::{prelude::*, *};
 
 use crate::{
+    agent_chat::AgentStatus,
     foundation::Foundation,
     keep_awake,
     state::{
@@ -24,6 +25,7 @@ use crate::{
 const KEEP_AWAKE: &str = "status-item-keep-awake";
 const TERMINALS: &str = "status-item-terminals";
 pub(crate) const PORTS: &str = "status-item-ports";
+pub(crate) const AGENT_CHAT: &str = "status-item-agent-chat";
 pub(crate) const OVERFLOW: &str = "status-items-overflow";
 const KEEP_AWAKE_CHOICES: [(Mode, &str); 3] = [
     (Mode::Off, "Off"),
@@ -216,7 +218,11 @@ impl Foundation {
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let items = enabled(&self.settings);
+        let agent = self.agent_chat_status();
+        let items: Vec<_> = enabled(&self.settings)
+            .into_iter()
+            .filter(|&item| item != Item::AgentChat || agent.is_some())
+            .collect();
         if items.is_empty() {
             return None;
         }
@@ -236,6 +242,7 @@ impl Foundation {
                     Item::Terminals => self.terminals_item(a, cx),
                     Item::Ports => self.ports_item(a, cx),
                     Item::BackgroundTasks => self.background_tasks_item(a, cx),
+                    Item::AgentChat => self.agent_chat_status_item(agent.as_ref().unwrap(), a, cx),
                 };
                 (item, element)
             })
@@ -337,6 +344,42 @@ impl Foundation {
             element,
             a,
         )
+    }
+
+    fn agent_chat_status_item(
+        &self,
+        status: &AgentStatus,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tint = status.tint(a);
+        let element = div()
+            .id(AGENT_CHAT)
+            .debug_selector(|| AGENT_CHAT.into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(length(a.scales.space.step_1))
+            .flex_shrink_0()
+            .w(length(a.scales.metric.status_item_count_slot_width))
+            .h_full()
+            .cursor_pointer()
+            .text_color(tint)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.show_tool_window(ToolWindowId::AgentChat, window, cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/bot.svg")
+                    .size(length(a.scales.metric.icon_sm))
+                    .text_color(tint),
+            )
+            .when(status.working > 1, |row| {
+                row.child(count_label(status.working))
+            });
+        self.tooltips
+            .anchor(AGENT_CHAT, Content::Text(status.label.clone()), element, a)
     }
 
     fn toggle_keep_awake_menu(&mut self, cx: &mut Context<Self>) {
@@ -534,6 +577,7 @@ impl Foundation {
                     Item::Terminals => Some(self.terminal_counts(cx).total()),
                     Item::Ports => Some(self.status_items.ports.rows.len()),
                     Item::BackgroundTasks => Some(self.background_tasks(cx).count()),
+                    Item::AgentChat => None,
                 };
                 let name = item.title();
                 Row::choice(
@@ -622,6 +666,9 @@ impl Foundation {
                         Item::Ports => self.toggle_ports_popover_at(anchor, cx),
                         Item::BackgroundTasks => {
                             self.toggle_status_popover(Kind::BackgroundTasks, anchor, cx);
+                        }
+                        Item::AgentChat => {
+                            self.show_tool_window(ToolWindowId::AgentChat, window, cx)
                         }
                     }
                 }

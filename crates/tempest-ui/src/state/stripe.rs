@@ -129,6 +129,7 @@ pub(crate) fn tool_window_icon(spec: &ToolWindowSpec) -> Option<&'static str> {
         .find(|button| button.action == spec.action)
         .map(|button| button.icon)
         .or((spec.id == ToolWindowId::Coverage).then_some("icons/shield-check.svg"))
+        .or((spec.id == ToolWindowId::AgentChat).then_some("icons/bot.svg"))
 }
 
 pub(crate) struct Entry<'a> {

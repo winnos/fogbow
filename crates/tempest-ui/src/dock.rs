@@ -517,6 +517,9 @@ impl Foundation {
             return true;
         }
         if key.key == "escape" && key.modifiers == Modifiers::default() {
+            if self.tool_window_focused(ToolWindowId::AgentChat) && self.stop_agent_chat_turn() {
+                return true;
+            }
             self.focus_editor(window, cx);
             window.notify_text_input_changed(&self.focus_handle);
             return true;

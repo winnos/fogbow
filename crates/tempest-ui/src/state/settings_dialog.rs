@@ -19,6 +19,7 @@ pub enum Page {
     FileWatchers,
     Python,
     Rust,
+    Agents,
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +103,7 @@ pub struct SettingsDialog {
     pub(crate) conda_scroll: Cell<f32>,
     pub(crate) conda_error: Option<String>,
     pub(crate) rust: Option<super::rust_settings::Draft>,
+    pub(crate) agents: Option<super::agent_chat::settings::Draft>,
 }
 
 impl SettingsDialog {
@@ -152,6 +154,7 @@ impl SettingsDialog {
             conda_scroll: Cell::default(),
             conda_error: None,
             rust: None,
+            agents: None,
         }
     }
 

@@ -12,6 +12,9 @@ pub mod menus;
 
 pub mod tooltip;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod titlebar;
+
 pub mod tree;
 
 pub mod measurement;
@@ -289,3 +292,7 @@ pub(crate) mod python_indent;
 
 pub mod rust_scenes;
 pub mod rust_settings;
+
+pub mod agent_chat;
+
+pub mod agent_chat_scenes;

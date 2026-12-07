@@ -21,6 +21,92 @@ fn connection(trace: Option<TraceSink>) -> (Router, mpsc::UnboundedReceiver<Even
 }
 
 #[test]
+fn newline_rpc_skips_banners_and_oversized_lines_without_tracing() {
+    use tokio::io::AsyncWriteExt;
+
+    run(async {
+        let (client, peer) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let (peer_read, mut peer_write) = tokio::io::split(peer);
+        let mut peer_read = LineReader::new(peer_read);
+        let (router, _) = Router::start_lines(reader, writer);
+        let (held, mut requests) = mpsc::unbounded_channel();
+        router.register_deferred_request_handler("peer/hold", Ok(Value::Null), move |_, reply| {
+            held.send(reply).unwrap();
+        });
+        RECEIVED_TRACE_COPIES.with(|count| count.set(0));
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("ping", Value::Null).await })
+        };
+        let Some(Line::Body(outgoing)) = peer_read.read_line().await.unwrap() else {
+            panic!("expected a line-framed request");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&outgoing).unwrap(),
+            json!({"jsonrpc":"2.0","id":1,"method":"ping"})
+        );
+        peer_write.write_all(b"startup banner\n\n").await.unwrap();
+        peer_write
+            .write_all(br#"{"jsonrpc":"2.0","method":"peer/hold","id":"held"}"#)
+            .await
+            .unwrap();
+        peer_write.write_all(b"\n").await.unwrap();
+        requests
+            .recv()
+            .await
+            .unwrap()
+            .respond(Ok(json!("approved")));
+        let Some(Line::Body(response)) = peer_read.read_line().await.unwrap() else {
+            panic!("expected a line-framed reply");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response).unwrap(),
+            json!({"jsonrpc":"2.0","id":"held","result":"approved"})
+        );
+        peer_write.write_all(b"another banner\n{}\n").await.unwrap();
+        peer_write
+            .write_all(&vec![b'x'; 8 * 1024 * 1024 + 1])
+            .await
+            .unwrap();
+        peer_write.write_all(b"\n").await.unwrap();
+        write_line(
+            &mut peer_write,
+            br#"{"jsonrpc":"2.0","id":1,"result":"pong"}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(request.await.unwrap().unwrap(), json!("pong"));
+        assert_eq!(router.skipped_lines(), 4);
+        assert_eq!(RECEIVED_TRACE_COPIES.with(|count| count.get()), 0);
+    });
+}
+
+#[test]
+fn dropping_a_line_rpc_request_writes_no_cancellation() {
+    run(async {
+        let (client, peer) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let mut peer = LineReader::new(peer);
+        let (router, _) = Router::start_lines(reader, writer);
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("pending", Value::Null).await })
+        };
+        assert!(matches!(
+            peer.read_line().await.unwrap(),
+            Some(Line::Body(_))
+        ));
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(router.state.pending.lock().unwrap().requests.is_empty());
+        router.notify("barrier", Value::Null).await.unwrap();
+        assert!(matches!(peer.read_line().await.unwrap(),
+            Some(Line::Body(body)) if body == br#"{"jsonrpc":"2.0","method":"barrier"}"#));
+    });
+}
+
+#[test]
 fn response_payload_moves_to_the_waiter_without_copying() {
     run(async {
         let (router, _, _peer) = connection(None);

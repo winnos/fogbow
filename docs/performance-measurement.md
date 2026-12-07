@@ -630,6 +630,7 @@ Source `f75175c`, release SHA-256:
 The same binary produced the PR-2 screenshots and remained byte-identical before
 and after the native attempts. A preserved copy is
 `<plans>/reports/cook-b11-evidence/pr2-release-tempest`.
+`<plans>` is the maintainer's evidence archive, which is not part of this repository.
 Every launch used the application's temporary scene configuration directory;
 no user settings or keymap was loaded. The large fixture stayed clean at pin
 `c63de15a992d37f0d6cec03ac7631872838602cb`.
@@ -1262,6 +1263,8 @@ The earlier separate snippet smoke on GIGABYTE G24F main at 60 Hz recorded
 4.524 ms keystroke p95, 7.755 ms accept, and 2.674 ms Tab. These belong to
 the earlier B49b release; all three formal slots have no snippet readings.
 
+The final review is a maintainer step that uses records outside the repository,
+and contributors do not need to run it.
 For the final review, make the DELL P2425H the main display at 100 Hz.
 The PR-P section of
 `<plans>/261119-1733-m2-daily-coding/manual-checks.md`
@@ -2061,3 +2064,26 @@ fresh untrusted Rust fixture copy. Open `perf/large.rs` with Structure and
 symbol breadcrumbs visible, wait for the outline, and make at least 100 edits
 using physical keys with the ABC input source. Quit with Don't Save, verify the
 fixture hash, and record the block 1 p95 against 10 ms for each of three runs.
+
+## Agent Chat
+
+Run `scripts/perf.sh <label> perf-agent-chat` with the frozen release binary.
+The driver opens Agent Chat over a temporary project and uses an in-memory
+500-row conversation. It sends 3,000 Markdown deltas from
+`window.on_next_frame`. The reply includes 40 short code fences, a plain
+fallback fence above the parser's byte cap, and a Rust fence near the cap
+that grows by 1–5 ASCII characters per frame. The driver then alternates
+between the top and bottom of the list for 300 scroll samples.
+
+| Reading | Measurement |
+|---|---|
+| `agent_chat_stream_frame_p95` | Draw start to submission for frames that paint the streamed update, nearest-rank p95. |
+| `agent_chat_scroll_frame_p95` | Draw start to submission for frames that paint a scroll step, nearest-rank p95. |
+| `agent_chat_stream_frames_over_budget` | Number of submitted Agent Chat frames above 16.7 ms during streaming, including frames that paint a parser result between updates. |
+
+A valid record needs at least 200 streaming samples and 300 scroll samples,
+at least 500 retained items, a painted coloured tail in the near-cap phase,
+and tail-follow throughout streaming. The parse and highlight counters must
+both be zero on the render thread. The stream target is p95 ≤ 10 ms and zero
+frames over 16.7 ms. Report scroll p95 above 10 ms and record any missed
+stream target in the measurement findings.

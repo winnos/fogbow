@@ -1,0 +1,7 @@
+[
+  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"tempest","title":"Tempest","version":"{VERSION}"}}}},
+  {"send":{"id":1,"result":{"protocolVersion":1}}},
+  {"expect":{"id":2,"method":"session/new","params":{"cwd":"{ROOT}","mcpServers":[]}}},
+  {"send":{"id":2,"result":{"sessionId":"sess-fixture-0001"}}},
+  {"hold":true}
+]

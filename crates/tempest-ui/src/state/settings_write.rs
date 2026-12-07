@@ -523,3 +523,17 @@ pub(crate) fn edit_rust_setting(
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }
+
+pub(crate) fn edit_agent_settings(
+    source: &str,
+    changes: &[(&str, String)],
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let mut edited = source.to_owned();
+    for (key, value) in changes {
+        let value = serde_json::to_string(value).expect("JSON string");
+        edited = edit_key(&edited, key, Some(value))?;
+    }
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}

@@ -111,6 +111,7 @@ icons!(
     "coffee",
     "plug",
     "activity",
+    "bot",
 );
 
 const BRAND_ASSETS: &[(&str, &[u8])] = &[(
@@ -166,7 +167,7 @@ mod tests {
         }
         assert!(missing.is_empty(), "Assets.load did not find {missing:?}");
 
-        for path in ["icons/bookmark.svg", "icons/list-todo.svg"] {
+        for path in ["icons/bookmark.svg", "icons/list-todo.svg", "icons/bot.svg"] {
             let bytes = Assets.load(path).unwrap().unwrap();
             let actual = format!("{:x}", Sha256::digest(&bytes));
             assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
@@ -175,7 +176,7 @@ mod tests {
 
     #[test]
     fn every_icon_name_in_the_registry_has_an_embedded_svg() {
-        assert_eq!(ICON_NAMES.len(), 78);
+        assert_eq!(ICON_NAMES.len(), 79);
         for name in ICON_NAMES {
             let path = format!("icons/{name}.svg");
             let data = Assets.load(&path).unwrap().unwrap();

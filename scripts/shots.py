@@ -81,6 +81,9 @@ def scene_project(scene, directory):
         fixture = 'rust-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
                                symlinks=True, ignore=shutil.ignore_patterns('target'))
+    if scene.startswith('agent-'):
+        fixture = 'agent-chat-sample'
+        return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

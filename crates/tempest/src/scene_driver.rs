@@ -11,7 +11,10 @@ use std::{
 };
 use tempest_ui::{
     foundation::Foundation,
-    state::scenes::{ChromeScene, Scene},
+    state::{
+        agent_chat_scenes::AgentChatScene,
+        scenes::{ChromeScene, Scene},
+    },
 };
 use tempest_ui::{
     measurement,
@@ -56,6 +59,19 @@ pub fn start(
     }
     let status_items_scene = status_items_kind(scene);
     let rust_scene = rust_kind(scene);
+    let agent_chat_scene = agent_chat_kind(scene);
+    if let Some(kind) = agent_chat_scene {
+        // RuntimeTrust owns this support directory for the lifetime of the app.
+        let root = PathBuf::from(std::env::args_os().nth(1).expect("Agent Chat fixture root"));
+        let bin =
+            crate::agent_fixture::stage(&trust_directory, &root, kind).unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Agent Chat fixture: {error}");
+                std::process::exit(1);
+            });
+        view.update(cx, |view, cx| {
+            view.prepare_agent_chat_scene_driver(kind, &bin, cx)
+        });
+    }
     if rust_scene.is_some() && !scene.name.ends_with("-live") {
         let run_path = std::env::var_os("PATH").unwrap_or_default();
         view.update(cx, |view, _| view.prepare_rust_scene_driver(run_path));
@@ -337,6 +353,7 @@ pub fn start(
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
         let mut rust_ready_frame = None;
+        let mut agent_chat_ready_frame = None;
         let mut scopes_ready_frame = None;
         let mut status_items_ready_frame = None;
         let mut python_ready_frame = None;
@@ -437,6 +454,11 @@ pub fn start(
                     }
                     if rust_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
+                        return false;
+                    }
+                    if let Some(kind) = agent_chat_scene
+                        && view.trust_dialog_visible() {
+                        view.answer_folder_trust(kind.requires_folder_trust(), cx);
                         return false;
                     }
                     if scopes_scene.is_some() && view.trust_dialog_visible() {
@@ -680,7 +702,8 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || history_run_scene.is_some() || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
+            let agent_diff = agent_chat_scene == Some(AgentChatScene::DiffTab);
+            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || agent_diff || history_run_scene.is_some() || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
@@ -1045,6 +1068,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && rust_ready;
+            let agent_chat_ready = agent_chat_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| view.advance_agent_chat_scene(kind, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    agent_chat_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *agent_chat_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && agent_chat_ready;
             let scopes_ready = scopes_scene.is_none_or(|kind| {
                 let ready = foreground && steps_arranged && cx.update(|window, cx| {
                     view.update(cx, |view, cx| advance_scopes_scene(kind, view, window, cx))
@@ -1323,6 +1362,7 @@ fn arrange(
             Step::Rust(kind) => {
                 view.arrange_tree(tempest_ui::tree::TreeScene::Rust(kind.file()), cx)
             }
+            Step::AgentChat(_) => {}
         }
     }
 }
@@ -1810,6 +1850,13 @@ fn advance_frameworks_scene(
 fn rust_kind(scene: &Scene) -> Option<tempest_ui::state::rust_scenes::RustScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Rust(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn agent_chat_kind(scene: &Scene) -> Option<AgentChatScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::AgentChat(kind) => Some(*kind),
         _ => None,
     })
 }

@@ -24,8 +24,40 @@ impl StagedWrite {
 /// Stage beside the destination so publication is a single filesystem rename.
 /// Publish at `path`, replacing a destination symlink with a private file.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    stage(path, bytes)?.publish()?;
-    sync_parent(path)
+    write_checked(path, bytes, || Ok(()))
+}
+
+/// Revalidate the destination after staging and before publishing the replacement.
+pub fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match write_checked_outcome(path, bytes, check)? {
+        WriteOutcome::Synced => Ok(()),
+        WriteOutcome::DirectorySyncFailed(error) => Err(error),
+    }
+}
+
+#[derive(Debug)]
+pub enum WriteOutcome {
+    Synced,
+    DirectorySyncFailed(io::Error),
+}
+
+/// Report errors after publication separately from failures to publish.
+pub fn write_checked_outcome(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<WriteOutcome> {
+    let staged = stage(path, bytes)?;
+    check()?;
+    staged.publish()?;
+    Ok(match sync_parent(path) {
+        Ok(()) => WriteOutcome::Synced,
+        Err(error) => WriteOutcome::DirectorySyncFailed(error),
+    })
 }
 
 pub(crate) fn stage(path: &Path, bytes: &[u8]) -> io::Result<StagedWrite> {
@@ -63,4 +95,26 @@ fn parent(path: &Path) -> io::Result<&Path> {
     } else {
         parent
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_publish_check_preserves_the_newer_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file.txt");
+        fs::write(&path, "base").unwrap();
+
+        let result = write_checked(&path, b"proposal", || {
+            assert_eq!(fs::read_dir(root.path())?.count(), 2);
+            fs::write(&path, "newer")?;
+            Err(io::Error::other("The base changed"))
+        });
+
+        assert_eq!(result.unwrap_err().to_string(), "The base changed");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 }

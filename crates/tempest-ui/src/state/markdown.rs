@@ -504,6 +504,7 @@ enum Feature {
     Hover,
     Signature,
     Completion,
+    AgentTail(u64),
     #[cfg(test)]
     Test,
 }
@@ -743,13 +744,53 @@ fn submit_documents<const N: usize>(
     documents: [Vec<Markup>; N],
     color: bool,
 ) -> impl Future<Output = [Document; N]> + Send + 'static {
-    let parsed = parse_queue().submit(source, move || {
+    let parsed = submit_bounded_documents(source, documents, color);
+    async move {
+        parsed
+            .await
+            .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
+    }
+}
+
+pub(crate) fn parse_agent_tail(
+    owner: u64,
+    text: String,
+) -> impl Future<Output = Option<Document>> + Send + 'static {
+    let parsed = submit_bounded_documents(
+        (Caller::current(), Feature::AgentTail(owner)),
+        [vec![Markup {
+            kind: MarkupKind::Markdown,
+            text,
+        }]],
+        true,
+    );
+    async move {
+        let [document] = parsed.await?;
+        Some(document)
+    }
+}
+
+thread_local! {
+    pub(crate) static AGENT_HIGHLIGHT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static AGENT_PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn submit_bounded_documents<const N: usize>(
+    source: Source,
+    documents: [Vec<Markup>; N],
+    color: bool,
+) -> impl Future<Output = Option<[Document; N]>> + Send + 'static {
+    parse_queue().submit(source, move || {
         let mut input_left = INPUT_LIMIT;
         let mut lines_left = LINE_LIMIT;
         let documents = documents.map(|markup| prepare(markup, &mut input_left, &mut lines_left));
         move || {
             #[cfg(test)]
             let _cpu = tests::JobCpuTimer::start();
+            let agent_tail = matches!(source.1, Feature::AgentTail(_));
+            if agent_tail {
+                AGENT_PARSE_CALLS.set(AGENT_PARSE_CALLS.get() + 1);
+            }
             let mut markers_left = MARKER_LIMIT;
             let mut documents = documents.map(|prepared| {
                 let mut document =
@@ -760,16 +801,14 @@ fn submit_documents<const N: usize>(
                 document
             });
             if color {
+                if agent_tail {
+                    AGENT_HIGHLIGHT_CALLS.set(AGENT_HIGHLIGHT_CALLS.get() + 1);
+                }
                 color_code_documents(&mut documents);
             }
             documents
         }
-    });
-    async move {
-        parsed
-            .await
-            .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
-    }
+    })
 }
 
 #[cfg(test)]
@@ -892,7 +931,22 @@ pub fn color_code_blocks(document: &mut Document) {
 }
 
 pub(crate) fn color_code_documents(documents: &mut [Document]) {
-    use tempest_syntax::Highlighter;
+    use tempest_syntax::{Highlighter, LanguageConfig};
+
+    fn fence_language(tag: &str) -> Option<&'static LanguageConfig> {
+        if tag == "jsx" {
+            return tempest_syntax::language_for_path("code.jsx");
+        }
+        let languages = tempest_syntax::languages();
+        languages
+            .iter()
+            .find(|language| language.id == tag)
+            .or_else(|| {
+                languages
+                    .iter()
+                    .find(|language| language.extensions.contains(&tag))
+            })
+    }
 
     fn blocks(
         children: &mut [Block],
@@ -907,19 +961,12 @@ pub(crate) fn color_code_documents(documents: &mut [Document]) {
                 } if text.len() <= 20_000 => {
                     #[cfg(test)]
                     tests::observe_coloring(text);
-                    let path = match language.as_str() {
-                        "ts" | "typescript" => "code.ts",
-                        "tsx" => "code.tsx",
-                        "js" | "javascript" => "code.js",
-                        "jsx" => "code.jsx",
-                        "json" => "code.json",
-                        _ => continue,
+                    let Some(config) = fence_language(language) else {
+                        continue;
                     };
-                    let config = tempest_syntax::language_for_path(path)
-                        .expect("supported documentation language");
                     let buffer = tempest_text::Buffer::new(text.as_str());
                     let highlighter = highlighters
-                        .entry(path)
+                        .entry(config.lsp_language_id)
                         .or_insert_with(|| Highlighter::new(config).ok());
                     if let (Ok(syntax), Some(highlighter)) = (
                         tempest_syntax::SyntaxState::new(config, &buffer),
@@ -1434,6 +1481,42 @@ pub(crate) mod tests {
         );
     }
     #[test]
+    fn fence_tags_match_syntax_languages_and_extensions() {
+        for (tag, code) in [
+            ("rust", "fn main() { let value = 42; }"),
+            ("rs", "fn main() { let value = 42; }"),
+            ("python", "def main(): return True"),
+            ("py", "def main(): return True"),
+            ("toml", "port = 80"),
+            ("yaml", "enabled: true"),
+            ("yml", "enabled: true"),
+            ("css", "main { color: red; }"),
+            ("html", "<main class=\"content\"></main>"),
+            ("brainfuck", "++[>++<-]"),
+        ] {
+            let mut doc = document(&format!("```{tag}\n{code}\n```"));
+            color_code_blocks(&mut doc);
+            let [Block::Code { spans, .. }] = doc.blocks.as_slice() else {
+                panic!("expected a code block for {tag}");
+            };
+            assert_eq!(spans.is_empty(), tag == "brainfuck", "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_newer_agent_tail_replaces_a_queued_parse() {
+        use futures::executor::block_on;
+
+        let (release, wait) = mpsc::channel();
+        let hold = on_parse_thread(move || wait.recv().unwrap());
+        let stale = parse_agent_tail(0, "stale".into());
+        let latest = parse_agent_tail(0, "latest".into());
+        release.send(()).unwrap();
+        assert_eq!(block_on(hold), Some(()));
+        assert_eq!(block_on(stale), None);
+        assert_eq!(block_on(latest), Some(document("latest")));
+    }
+    #[test]
     fn plain_text_markup_is_never_parsed_as_markdown() {
         let result = parse(&[Markup {
             kind: MarkupKind::PlainText,
@@ -1781,7 +1864,7 @@ pub(crate) mod tests {
                         let prep = cpu_time() - started;
                         (vec![block_on(response)], prep)
                     }
-                    Feature::Test => unreachable!(),
+                    Feature::AgentTail(_) | Feature::Test => unreachable!(),
                 };
                 let job = samples
                     .recv_timeout(WAIT)

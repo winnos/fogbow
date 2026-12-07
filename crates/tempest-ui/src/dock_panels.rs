@@ -95,6 +95,7 @@ pub(crate) fn panel(
         ToolWindowId::Coverage => view.coverage_window_view(a, cx),
         ToolWindowId::Bookmarks => view.bookmarks_window_view(a, cx),
         ToolWindowId::Todo => view.todo_window_view(a, cx),
+        ToolWindowId::AgentChat => view.agent_chat_view(a, cx),
     }
 }
 
@@ -120,6 +121,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Coverage => {}
         ToolWindowId::Bookmarks => {}
         ToolWindowId::Todo => {}
+        ToolWindowId::AgentChat => {}
     }
 }
 
@@ -153,6 +155,7 @@ pub(crate) fn console_key(
         )
         | None => None,
         Some(ToolWindowId::Coverage) => None,
+        Some(ToolWindowId::AgentChat) => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
         return false;

@@ -47,6 +47,18 @@ python3 scripts/test-perf.py
 - **Token check** guards the theme adapter boundary and flags raw colors, sizes, fonts and fixed style helpers in UI code.
 - **Performance script tests** check the Python measurement and comparison tools. For native measurements, keep the release executable fixed for the set and use the approved targets and fixture pins. [Measurement guide](docs/performance-measurement.md)
 
+### Continuous integration
+
+There is no hosted CI yet. Run the checks above locally before you open a pull request.
+
+Also run these locally when your change touches them:
+
+- `scripts/test-native-watch.sh`: FSEvents delivery has no latency bound on a shared runner.
+- `scripts/shots.sh`: needs an interactive display and Screen Recording permission.
+- `scripts/perf.sh`: needs a fixed release executable and a specific display.
+- `cargo build --release -p tempest`. The app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
+- Ignored tests that need live services or pinned installs: MySQL, PostgreSQL, SSH, Chrome, debugpy, Cypress, the framework and Python fixtures, and the large TypeScript fixture.
+
 ## Screenshots and input
 
 Every new UI surface needs screenshot scenes in Squall Dark and Squall
@@ -73,12 +85,36 @@ Vietnamese Telex composition and candidate placement.
 
 ## Commits and clean room
 
-Use one focused, single-line conventional commit per change, with no body or AI references.
+Use one focused conventional commit per change: a single-line subject with no body or AI references.
+Non-merge commits in pull requests from forks also carry a `Signed-off-by` trailer. See [Sign-off](#sign-off).
 Keep new code and design assets original. Use permissively licensed
 dependencies and follow the repository's license policy. Do not copy GPL
 code, including Zed editor code, or use JetBrains assets, icons or wording.
 
 See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
+
+## Sign-off
+
+Every author must sign off their own non-merge commits in a pull request from
+a fork under the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+Add your trailer with `git commit -s` using your author email.
+
+If you authored every commit being rebased, make sure your `upstream` remote
+points to the repository the pull request targets. Run `git fetch upstream`,
+then `git rebase --signoff upstream/main` (use the pull request's base branch
+in place of `main`). A commit authored by someone else needs that person's
+sign-off. Amend it with their `Signed-off-by` trailer only with their agreement,
+or ask them to sign off. After rewriting commits, update the pull request branch
+with `git push --force-with-lease`. The maintainer checks the trailer when
+reviewing pull requests from forks.
+
+## Review, conduct and security
+
+Tempest has one maintainer, @winnos, who reviews and merges every pull request.
+Reviews are best effort. Everyone taking part in the project is expected to
+follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities
+privately, as described in the [security policy](SECURITY.md), not in a public
+issue.
 
 ## Contribution license
 

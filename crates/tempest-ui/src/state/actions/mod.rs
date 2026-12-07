@@ -222,6 +222,12 @@ pub struct ActionContext {
     pub web_action_document: bool,
     pub can_run_all_cargo_tests: bool,
     pub rust_lsp_can_start: bool,
+    pub agent_install_available: bool,
+    pub agent_chat_available: bool,
+}
+
+fn ask_agent_about_selection(c: &ActionContext) -> bool {
+    c.agent_chat_available && c.document_has_selection
 }
 
 fn python_interpreter_menu(c: &ActionContext) -> bool {

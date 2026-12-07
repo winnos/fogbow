@@ -219,6 +219,7 @@ pub struct Foundation {
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) coverage_window: crate::coverage_window::Panel,
+    pub(crate) agent_chat: crate::agent_chat::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
@@ -261,6 +262,8 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) agent_settings_discovery: Option<crate::agent_settings_page::AgentSettingsDiscovery>,
+    pub(crate) agent_settings_scroll: gpui::ScrollHandle,
     pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
@@ -292,6 +295,12 @@ pub struct Foundation {
 impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
+        let agent_composer_focus = cx.focus_handle();
+        cx.on_blur(&agent_composer_focus, window, |this, _, cx| {
+            this.blur_agent_chat_composer();
+            cx.notify();
+        })
+        .detach();
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
             this.cancel_symbol_rename(cx);
@@ -301,6 +310,7 @@ impl Foundation {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.blur_agent_chat_composer();
                 this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
@@ -344,6 +354,7 @@ impl Foundation {
             this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
+            this.flush_agent_chat();
             if let Some(session) = this.take_language_server_for_shutdown() {
                 exits.push(Box::pin(session.shutdown()));
             }
@@ -482,6 +493,12 @@ impl Foundation {
                     .scales
                     .metric
                     .dock_height_default,
+            )
+            .with_agent_chat_width(
+                cx.global::<ThemeAdapter>()
+                    .scales
+                    .metric
+                    .agent_chat_dock_width,
             ),
             terminal: None,
             terminal_environment: Default::default(),
@@ -507,6 +524,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             coverage_window: Default::default(),
+            agent_chat: crate::agent_chat::Panel::new(agent_composer_focus),
             test_subject_notice: None,
             welcome: None,
             workspace_history: Default::default(),
@@ -546,6 +564,8 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            agent_settings_discovery: None,
+            agent_settings_scroll: gpui::ScrollHandle::new(),
             refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
@@ -923,6 +943,7 @@ impl Foundation {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
         self.blur_console_input();
+        self.blur_agent_chat_composer();
         if region != FocusRegion::Editor {
             self.cancel_symbol_rename(cx);
         }
@@ -1514,6 +1535,9 @@ impl Foundation {
                 let draft = dialog.rust.as_ref()?;
                 return draft.input(draft.focus?);
             }
+            if dialog.page == crate::state::settings_dialog::Page::Agents {
+                return dialog.agents.as_ref()?.focused_input();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1535,6 +1559,9 @@ impl Foundation {
         }
         if self.debug_console_focused() {
             return Some(&self.debug.console_input.input);
+        }
+        if self.agent_chat_composer_focused() {
+            return Some(&self.agent_chat.composer.input);
         }
         if self.tests_search_focused() {
             return Some(&self.tests_panel.search);
@@ -1603,6 +1630,9 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Rust {
                 return dialog.rust.as_mut()?.input_mut();
             }
+            if dialog.page == crate::state::settings_dialog::Page::Agents {
+                return dialog.agents.as_mut()?.focused_input_mut();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&mut dialog.memory);
@@ -1628,6 +1658,9 @@ impl Foundation {
         }
         if self.debug_console_focused() {
             return Some(&mut self.debug.console_input.input);
+        }
+        if self.agent_chat_composer_focused() {
+            return Some(&mut self.agent_chat.composer.input);
         }
         if self.tests_search_focused() {
             return Some(&mut self.tests_panel.search);
@@ -2112,6 +2145,9 @@ impl Foundation {
         context.local_definition |= self.python_definition_generation().is_some();
         self.ruff_intention_action_context(&mut context);
         context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
+        context.agent_install_available = self.agent_install_command().is_some();
+        context.agent_chat_available =
+            self.agent_discovery_scope().is_some() && self.agent_chat_current_file().is_some();
         context.can_run_all_cargo_tests =
             context.can_run_tests_in_file && self.active_rust_test_source();
         context
@@ -2145,10 +2181,14 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
         .justify_center()
         .rounded(length(adapter.scales.radius.sm))
         .text_color(color(tint))
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            if enabled || event.click_count >= 2 {
+                cx.stop_propagation();
+            }
+        })
         .when(enabled, |el| {
             el.hover(|style| style.bg(color(adapter.theme.color.fill_hover)))
                 .active(|style| style.bg(color(adapter.theme.color.fill_active)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| window.dispatch_action(actions::action(id), cx))
         })
         .child(
@@ -2202,6 +2242,10 @@ impl Render for Foundation {
         self.sync_stash_visibility(cx);
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
+        self.sync_agent_discovery(cx);
+        self.sync_agent_settings_discovery(cx);
+        self.sync_agent_mention(cx);
+        self.sync_agent_session_index(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let adapter = adapter.for_view_mode(self.view_mode.mode());
         let font = (
@@ -2371,6 +2415,12 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context(key_context.as_ref())
+            .on_action(|_: &actions::Minimize, window, cx| {
+                actions::WindowOperation::Minimize.defer(window, cx);
+            })
+            .on_action(|_: &actions::Zoom, window, cx| {
+                actions::WindowOperation::Zoom.defer(window, cx);
+            })
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::git::register(el, &context, cx))
@@ -2992,6 +3042,54 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Todo, window, cx);
                 }))
             })
+            .when(ActionId::AgentChat.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::AgentChat, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::AgentChat, window, cx);
+                }))
+            })
+            .when(
+                ActionId::CopyAgentInstallCommand
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::CopyAgentInstallCommand, _, cx| {
+                            if let Some(command) = this.agent_install_command() {
+                                crate::clipboard_history::write(
+                                    ClipboardItem::new_string(command.into()),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::AskAgentAboutSelection
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::AskAgentAboutSelection, window, cx| {
+                            this.ask_agent_about_selection(window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::AgentsSettings.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::AgentsSettings, window, cx| {
+                            this.open_settings_dialog(
+                                crate::state::settings_dialog::Page::Agents,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                },
+            )
             .when(
                 ActionId::ToggleNavigationBar.spec().enabled(&context, true),
                 |el| {

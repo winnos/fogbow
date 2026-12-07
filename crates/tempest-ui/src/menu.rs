@@ -400,6 +400,7 @@ impl Foundation {
     }
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.agent_chat.sessions.menu_ids = None;
         self.menu_target = None;
         self.tab_menu_target = None;
         self.find_window.menu_target = None;
@@ -814,6 +815,11 @@ impl Foundation {
             Effect::Pick(0) if self.cargo_run.gutter_menu.is_some() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_cargo_gutter_menu(window, cx);
+                }
+            }
+            Effect::Pick(index) if self.agent_chat_session_menu_open() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_agent_chat_session(index, window, cx);
                 }
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
@@ -1546,10 +1552,10 @@ mod tests {
         use super::*;
 
         let names = ["jest-sample", "cypress-sample", "karma-sample"];
-        // Reproduce the screenshot checkout path even when tests run in a shorter checkout.
-        let fixtures = std::env::home_dir()
-            .unwrap_or_else(|| "/".into())
-            .join("projects/workspaces/tempest-checkout/samples/fixtures");
+        // A long fixed path makes the parent paths truncate on every machine.
+        let fixtures = std::path::PathBuf::from(
+            "/Users/test/projects/workspaces/tempest-checkout/samples/fixtures",
+        );
         let config = tempfile::tempdir().unwrap();
 
         init(cx);

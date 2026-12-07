@@ -6,14 +6,16 @@ pub(crate) enum Item {
     Terminals,
     Ports,
     BackgroundTasks,
+    AgentChat,
 }
 
 impl Item {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::KeepAwake,
         Self::Terminals,
         Self::Ports,
         Self::BackgroundTasks,
+        Self::AgentChat,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -22,6 +24,7 @@ impl Item {
             Self::Terminals => "Terminals",
             Self::Ports => "Ports",
             Self::BackgroundTasks => "Background Tasks",
+            Self::AgentChat => "Agent Chat",
         }
     }
 
@@ -31,6 +34,7 @@ impl Item {
             Self::Terminals => "statusBar.items.terminals",
             Self::Ports => "statusBar.items.ports",
             Self::BackgroundTasks => "statusBar.items.backgroundTasks",
+            Self::AgentChat => "statusBar.items.agentChat",
         }
     }
 
@@ -40,6 +44,7 @@ impl Item {
             Self::Terminals => settings.status_bar_items_terminals,
             Self::Ports => settings.status_bar_items_ports,
             Self::BackgroundTasks => settings.status_bar_items_background_tasks,
+            Self::AgentChat => settings.status_bar_items_agent_chat,
         }
     }
 }
@@ -107,6 +112,7 @@ pub(crate) fn fit(available: f32, enabled: &[Item], slots: Slots) -> Fit {
         Item::BackgroundTasks,
         Item::Ports,
         Item::KeepAwake,
+        Item::AgentChat,
     ] {
         if let Some(index) = visible.iter().position(|&visible| visible == item) {
             visible.remove(index);
