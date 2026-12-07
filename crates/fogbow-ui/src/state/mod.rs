@@ -61,6 +61,8 @@ pub mod occurrences;
 pub mod clipboard;
 pub mod completion;
 pub mod completion_accept;
+#[cfg(test)]
+mod legacy_clipboard_tests;
 
 pub mod expand;
 

@@ -137,6 +137,7 @@ fn row_preview(prefix: &str, truncated: bool) -> String {
 // The serialized whole-line clipboard metadata accepted by editor paste.
 #[derive(Deserialize, Serialize)]
 struct LineMetadata {
+    #[serde(alias = "tempest_lines")]
     fogbow_lines: usize,
     text: String,
 }

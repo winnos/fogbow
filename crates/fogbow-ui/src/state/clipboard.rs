@@ -9,6 +9,7 @@ use std::ops::RangeInclusive;
 
 #[derive(Serialize, Deserialize)]
 struct LineMetadata {
+    #[serde(alias = "tempest_lines")]
     fogbow_lines: usize,
     text: String,
 }
