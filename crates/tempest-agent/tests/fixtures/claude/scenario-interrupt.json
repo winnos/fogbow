@@ -1,7 +1,0 @@
-[
-  {"send":{"type":"control_request","request_id":"perm-fixture-01","request":{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"toolu_fixture_01","input":{"file_path":"{ROOT}/file.txt"}}}},
-  {"expect":{"type":"control_response","response":{"request_id":"perm-fixture-01","subtype":"success","response":{"behavior":"deny","message":"Turn stopped.","interrupt":true}}}},
-  {"expect":{"type":"control_request","request":{"subtype":"interrupt"}}},
-  {"send":{"type":"control_response","response":{"request_id":"tempest-interrupt","subtype":"success","response":{}}}},
-  {"send":{"type":"result","subtype":"error_during_execution","session_id":"sess-fixture-0001","is_error":true,"result":"Interrupted."}}
-]

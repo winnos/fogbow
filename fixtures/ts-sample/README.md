@@ -1,4 +1,4 @@
-# Tempest TypeScript fixture
+# Fogbow TypeScript fixture
 
 Run `./prepare.sh` locally. Dependencies are exact-pinned in package.json and package-lock.json; no global tools are installed. Generated performance files and stress entries are ignored. Every manual editor check uses a fresh copy with spaces and Vietnamese letters in its path.
 

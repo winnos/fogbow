@@ -1,4 +1,4 @@
-"""Scriptable JSON-RPC peer for tempest-plugins integration tests."""
+"""Scriptable JSON-RPC peer for fogbow-plugins integration tests."""
 
 import collections
 import json

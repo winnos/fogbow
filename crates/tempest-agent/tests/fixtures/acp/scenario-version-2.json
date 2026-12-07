@@ -1,5 +1,0 @@
-[
-  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"tempest","title":"Tempest","version":"{VERSION}"}}}},
-  {"send":{"id":1,"result":{"protocolVersion":2}}},
-  {"hold":true}
-]

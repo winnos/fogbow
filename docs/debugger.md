@@ -1,8 +1,8 @@
 # Debugger core
 
-`tempest-dap` is a gpui-free Debug Adapter Protocol (DAP) client for launching
+`fogbow-dap` is a gpui-free Debug Adapter Protocol (DAP) client for launching
 and attaching to Node.js programs through vscode-js-debug.
-[Public exports](../crates/tempest-dap/src/lib.rs)
+[Public exports](../crates/fogbow-dap/src/lib.rs)
 
 ## Debugger UI
 
@@ -40,35 +40,36 @@ commit the mark and Escape cancels the mark. The popover stays open.
 
 ## Locating js-debug
 
-`locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,
+`locate` checks the explicit adapter directory first, then `FOGBOW_JS_DEBUG`,
 then `<app-support>/js-debug`. Each candidate must contain
 `src/dapDebugServer.js`. An invalid candidate falls through to the next one.
 
-Tempest never downloads the adapter. The lookup skips VS Code extension
+Fogbow never downloads the adapter. The lookup skips VS Code extension
 directories because the `.vsix` lacks the standalone server. It also skips npm,
 where the `js-debug` package is unrelated.
 
 If all candidates fail, the error lists the checked server paths in lookup order.
 
 ```text
-vscode-js-debug was not found (checked: <paths>). Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Tempest app-support folder, or set TEMPEST_JS_DEBUG.
+vscode-js-debug was not found (checked: <paths>). Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Fogbow app-support folder, or set FOGBOW_JS_DEBUG.
 ```
 
-[Lookup implementation](../crates/tempest-dap/src/locate.rs)
+[Lookup implementation](../crates/fogbow-dap/src/locate.rs)
 
 ## Installing js-debug
 
 Download `js-debug-dap-v1.140.1.tar.gz` and extract it so the adapter directory
-is `~/Library/Application Support/Tempest/js-debug`.
+is `~/Library/Application Support/Fogbow/js-debug`. The first Fogbow launch
+imports your data from the former app even if you install the adapter first.
 [vscode-js-debug v1.140.1 release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.1)
 
 ```sh
-app_support="$HOME/Library/Application Support/Tempest"
+app_support="$HOME/Library/Application Support/Fogbow"
 mkdir -p "$app_support"
 tar -xzf js-debug-dap-v1.140.1.tar.gz -C "$app_support"
 ```
 
-To use another location, set `TEMPEST_JS_DEBUG` to the extracted `js-debug`
+To use another location, set `FOGBOW_JS_DEBUG` to the extracted `js-debug`
 directory. For development, `scripts/prepare-js-debug.sh` fetches the pinned
 version, verifies the archive's SHA-256 before extracting it into the user cache
 (`$XDG_CACHE_HOME` or `~/Library/Caches`), and prints the export command.
@@ -76,11 +77,11 @@ version, verifies the archive's SHA-256 before extracting it into the user cache
 
 ## Transport and sessions
 
-On Unix, Tempest starts `node dapDebugServer.js <socket>` through
-`tempest-process`. The socket lives in a private `0700` temporary directory.
+On Unix, Fogbow starts `node dapDebugServer.js <socket>` through
+`fogbow-process`. The socket lives in a private `0700` temporary directory.
 Each session has its own connection. The root supervises the session tree,
 and each accepted `startDebugging` request opens a child connection that
-carries threads and stops. [Adapter startup](../crates/tempest-dap/src/launch.rs)
+carries threads and stops. [Adapter startup](../crates/fogbow-dap/src/launch.rs)
 
 `disconnect` requests termination for a launched debuggee and detaches from an
 attached one. Dropping the session closes the connections and terminates the
@@ -90,7 +91,7 @@ session was dropped and when the adapter received `SIGKILL`. The fixture's PID
 disappeared immediately after the adapter exited. `pgrep -f fixtures/node-debuggee`
 returned no matches even while the fixture ran because js-debug passed a relative
 path. A `pgrep` check for `./loop.js` found the PID before shutdown and returned
-no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
+no matches after it. [Session lifecycle](../crates/fogbow-dap/src/session.rs)
 
 `SessionShutdown::disconnect` can detach while the session worker is waiting
 for a DAP reply. The wait budget covers writing the disconnect request and
@@ -112,13 +113,13 @@ and the DAP handshake until it sends the attach request.
 
 Both calls take an already resolved adapter. They reload persisted project trust
 before looking up any project paths or Node, again before spawning the adapter,
-and again before opening each child connection. [Launch and attach implementation](../crates/tempest-dap/src/launch.rs)
+and again before opening each child connection. [Launch and attach implementation](../crates/fogbow-dap/src/launch.rs)
 
 `SessionError` covers untrusted projects, missing Node or runtime executables, overlong socket paths,
 invalid launch paths or adapter startup failures, readiness timeouts, process
 errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
 reports the end reason, including a rejected launch or attach and revoked trust.
-[Session errors and events](../crates/tempest-dap/src/session.rs)
+[Session errors and events](../crates/fogbow-dap/src/session.rs)
 
 Inspector discovery reads a local process snapshot. It lists the current user's
 `node` processes and excludes js-debug adapters. The scan reads `NODE_OPTIONS`
@@ -130,7 +131,7 @@ port when attaching. Wildcard addresses resolve to their loopback equivalents.
 If two processes claim the same inspector port, the scan can list both because
 it reads process options without probing sockets.
 On macOS, `NODE_OPTIONS` is hidden for platform binaries. Node installed through nvm or Homebrew runs as a user executable.
-[Inspector discovery implementation](../crates/tempest-dap/src/inspect.rs)
+[Inspector discovery implementation](../crates/fogbow-dap/src/inspect.rs)
 
 ## Breakpoints, stepping and inspection
 
@@ -166,7 +167,7 @@ Use `completions` when the session advertises `supportsCompletionsRequest`.
 It sends the full input and a one-based line and UTF-16 column. Use
 `completion_range` to convert js-debug's absolute UTF-16 replacement offsets
 to byte offsets in the input.
-[Session requests](../crates/tempest-dap/src/session.rs)
+[Session requests](../crates/fogbow-dap/src/session.rs)
 
 ## State model
 
@@ -183,7 +184,7 @@ with the response. Output and evaluation history are each capped at 10,000 entri
 discarding the oldest entries as new ones arrive.
 Each output entry retains its DAP `variablesReference`, which can identify an
 object even when the output has no text.
-[State implementation](../crates/tempest-dap/src/state.rs)
+[State implementation](../crates/fogbow-dap/src/state.rs)
 
 ## Tests
 
@@ -195,18 +196,18 @@ missing. The missing-adapter lookup test runs even without the adapter.
 
 ```sh
 eval "$(scripts/prepare-js-debug.sh | tail -1)"
-cargo test -p tempest-dap --test dap real
+cargo test -p fogbow-dap --test dap real
 ```
 
-[Real integration tests](../crates/tempest-dap/tests/dap/real.rs)
+[Real integration tests](../crates/fogbow-dap/tests/dap/real.rs)
 
 ## Out of scope
 
 Browser discovery currently supports macOS. Windows support is outside this core.
-[Public exports](../crates/tempest-dap/src/lib.rs)
+[Public exports](../crates/fogbow-dap/src/lib.rs)
 
 Rust debugging with lldb-dap or CodeLLDB needs a stdio or TCP transport in
-`tempest-dap`, launch before `configurationDone`, a native program launch
+`fogbow-dap`, launch before `configurationDone`, a native program launch
 route and `runInTerminal` handling.
 
 Click in the line-number gutter to add or remove a line breakpoint, or press
@@ -242,7 +243,7 @@ execution clears the marker.
 Enabled breakpoints appear as outlines until a live adapter verifies them.
 Verification can come from a child session. If the adapter resolves a
 breakpoint to a different line, hover its gutter row to see the resolved line.
-Tempest resends enabled breakpoints for a source after row or option changes.
+Fogbow resends enabled breakpoints for a source after row or option changes.
 Unsaved changes can shift the editor rows away from the source lines the
 running program uses on disk.
 
@@ -252,7 +253,7 @@ Each stop selects the top frame. Click another frame to inspect its scopes
 and variables. When several threads are stopped or a child session is live,
 use the Threads selector to switch between available paused threads.
 
-Expand a scope or object to load its children. Tempest reloads expanded paths
+Expand a scope or object to load its children. Fogbow reloads expanded paths
 at the next stop and drops paths that have disappeared. Click a Variables row
 to focus the tree. Use Up and Down to move between visible rows, Right to
 expand or enter a branch, and Left to collapse or move to the parent.
@@ -265,7 +266,7 @@ Click **Edit** or press Enter on a selected watch to replace its expression.
 Click **Remove** or press Delete on a selected watch to remove it. Expand an
 object result with its chevron or Right to inspect its children.
 
-Tempest evaluates watches in the selected frame at every stop and when you
+Fogbow evaluates watches in the selected frame at every stop and when you
 switch frames. Evaluation errors appear beside their expressions. The watch
 list stays available between sessions while the workbench is open.
 
@@ -286,14 +287,14 @@ Enter commits the mark and Escape cancels it.
 
 ### Quick evaluate and hover
 
-Select an expression on one line and press ⌥⌘F8 while paused. Tempest
+Select an expression on one line and press ⌥⌘F8 while paused. Fogbow
 evaluates the selection in the selected frame and opens a value card at the
 selection. Expand an object result with its chevron.
 
 With hover enabled, rest the pointer on an identifier in the selected frame's
 source file to see its value. Hover follows plain member access such as
 `config.server.port` and uses the adapter's Hover context. If evaluation fails,
-Tempest shows any available language documentation or diagnostic. Resuming
+Fogbow shows any available language documentation or diagnostic. Resuming
 closes the value card.
 
 ### Debugging npm scripts
@@ -306,7 +307,7 @@ differ from the source lines the debugger receives from the runtime.
 ### Debugging a test
 
 Choose Debug from the gutter's test icon menu or select a result in the Tests
-window and click Debug. Tempest opens the Debug window and reveals the source
+window and click Debug. Fogbow opens the Debug window and reveals the source
 line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
 workers. A long pause may still reach Vitest's worker communication timeout.
 Mocha and Playwright start the installed CLI through js-debug. See
@@ -320,7 +321,7 @@ Create a **JavaScript Debug** configuration, then choose **Google Chrome** or
 that URL. Set breakpoints in your original JavaScript or TypeScript source.
 js-debug uses source maps to bind the breakpoints to the browser's scripts.
 
-For launch, Tempest checks `/Applications` first, then `~/Applications`.
+For launch, Fogbow checks `/Applications` first, then `~/Applications`.
 For Chrome it tries Google Chrome, Chrome Canary and Chromium. For Edge it tries
 Microsoft Edge, Edge Beta, Edge Dev and Edge Canary. A missing-browser error lists
 the checked executable paths and offers the other browser. See
@@ -331,19 +332,19 @@ Attach connects on loopback to the configured DevTools port, which defaults to
 `--user-data-dir`. Stop Debugging disconnects from an attached browser and leaves
 it open.
 
-For launch, Tempest owns a fresh profile per session. The standalone js-debug
+For launch, Fogbow owns a fresh profile per session. The standalone js-debug
 launcher spawns Chromium detached from the adapter process group. On stop, project
-switch or orderly app quit (including SIGTERM), Tempest identifies the browser
+switch or orderly app quit (including SIGTERM), Fogbow identifies the browser
 by the profile's lock or command line, reaps its processes, and removes the
 profile. A crash or SIGKILL can leave both the browser and its
-`$TMPDIR/tempest-browser-*` profile behind.
+`$TMPDIR/fogbow-browser-*` profile behind.
 
 [scripts/test-browser-debug.sh](../scripts/test-browser-debug.sh) runs the opt-in
 Chrome source-map and cleanup check. It needs the cached adapter, Chrome and Node.
 
 ### Inline values
 
-While paused, Tempest shows local values from the top stack frame on the lines of
+While paused, Fogbow shows local values from the top stack frame on the lines of
 its enclosing function through the paused line. It matches identifiers in the
 source against the variables returned by js-debug for that frame. Values that
 changed since the prior stop use a distinct color.
@@ -380,7 +381,7 @@ includes throws handled by the program. Uncaught Exceptions stops at throws
 that escape handling.
 
 The last non-empty list reported by an adapter supplies the labels and
-descriptions. Tempest keeps that list and the selected filter IDs in memory
+descriptions. Fogbow keeps that list and the selected filter IDs in memory
 between sessions. Changes apply to the running debugger, including child
 sessions. Each adapter connection receives only the selected filters it
 advertises, when it starts and when the selection changes.
@@ -429,15 +430,15 @@ Enter a port for IPv4 loopback or type a full address, such as
 in its terminal. The snapshot comes from process arguments and visible
 `NODE_OPTIONS`. Reopen the picker to refresh it.
 
-Tempest never terminates a process it did not start. Stop detaches from an
+Fogbow never terminates a process it did not start. Stop detaches from an
 attached process and leaves it running. Restart detaches and reconnects to
-the same inspector address. Quitting Tempest or switching or closing the
+the same inspector address. Quitting Fogbow or switching or closing the
 project also detaches and reaps the debug adapter. Stopping before the
 adapter is ready cancels startup.
 
 ### Terminal auto-attach
 
-When Node prints its inspector banner in Tempest's integrated terminal,
+When Node prints its inspector banner in Fogbow's integrated terminal,
 choose **Attach Debugger** above the terminal grid to connect. The
 **Attach to Node.js/Chrome…** picker also lists terminal offers immediately
 after the typed-address row.
@@ -456,7 +457,7 @@ offers stay visible while other commands run.
 
 Python debugging uses the selected interpreter and requires a trusted project.
 The local adapter comes from that interpreter’s installed debugpy package.
-Tempest starts it with `-I -m debugpy.adapter` in a private temporary directory.
+Fogbow starts it with `-I -m debugpy.adapter` in a private temporary directory.
 A staged helper relays DAP over a Unix socket in that directory.
 
 The launch request supplies the script or module, argument list and project
@@ -465,7 +466,7 @@ disables automatic subprocess debugging. A separate-group debuggee is stopped
 when the socket closes or the bridge is terminated, including forced shutdown.
 
 The interpreter’s site-packages can be checked without starting Python. For
-interpreters that need a runtime check, Tempest can run an isolated, bounded
+interpreters that need a runtime check, Fogbow can run an isolated, bounded
 `find_spec` probe outside the project. The adapter’s own import error is
 reported if it still fails to start.
 

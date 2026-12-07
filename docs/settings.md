@@ -1,9 +1,12 @@
 # Settings and key bindings
 
-Tempest reads two user-level files on macOS:
+Fogbow reads two user-level files on macOS:
 
-- `~/Library/Application Support/Tempest/settings.json`
-- `~/Library/Application Support/Tempest/keymap.json`
+- `~/Library/Application Support/Fogbow/settings.json`
+- `~/Library/Application Support/Fogbow/keymap.json`
+
+For settings from an existing installation under the former name, see
+[Rename and data migration](rename-migration.md).
 
 Open **Settings…** with ⌘, to edit `settings.json`. Run **Keyboard Shortcuts**
 from the Command Palette (⇧⌘P) to edit `keymap.json`; that action has no default
@@ -106,7 +109,7 @@ use their defaults. For example:
 | `statusBar.items.terminals` | `true` | Show Terminals in the status bar. |
 | `statusBar.items.ports` | `true` | Show Ports in the status bar. |
 | `statusBar.items.backgroundTasks` | `true` | Show Background Tasks in the status bar. |
-| `keepAwake.mode` | `"off"` | Use `off` to allow idle sleep, `whileRunning` to prevent it during a run, test or debug session, or `on` to prevent it while Tempest is open. |
+| `keepAwake.mode` | `"off"` | Use `off` to allow idle sleep, `whileRunning` to prevent it during a run, test or debug session, or `on` to prevent it while Fogbow is open. |
 | `python.condaEnvironmentPath` | `""` | Path to a conda environment for Python interpreter discovery. |
 | `python.languageServer.enabled` | `true` | Start basedpyright in trusted Python projects. |
 | `ruff.enabled` | `true` | Use Ruff for Python lint diagnostics. |
@@ -129,9 +132,12 @@ use their defaults. For example:
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
-`~/Library/Application Support/Tempest/clipboard-history.json`, a per-user file
-readable only by its owner. Turning the setting off deletes the file. Tempest
+`~/Library/Application Support/Fogbow/clipboard-history.json`, a per-user file
+readable only by its owner. Turning the setting off deletes the file. Fogbow
 skips clipboard items marked concealed or transient by their source app.
+
+Migration keeps the old clipboard history file. To remove it, quit the old app
+and delete the file under its former name, `~/Library/Application Support/Tempest/clipboard-history.json`.
 
 Relative TypeScript SDK paths resolve inside the current project and require
 a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
@@ -140,7 +146,7 @@ The Project choice appears when the project has a usable `tsserver.js`.
 
 `theme` follows macOS appearance by default, including live appearance changes.
 `light` and `dark` select the corresponding Squall theme. The diagnostic
-`TEMPEST_APPEARANCE` override still takes precedence. Font preferences affect
+`FOGBOW_APPEARANCE` override still takes precedence. Font preferences affect
 editor text; the rest of the interface keeps its normal typography.
 
 Zoom In (⌘=) and Zoom Out (⌘-) change only the editor font size, one pixel at a
@@ -218,7 +224,7 @@ that directory are checked every second for a changed resolved target,
 modification time, or size. Any detected change rereads both files; each valid
 file applies independently. A missing target directory uses defaults and shows
 a status note until the directory returns; polling continues and local reloads
-remain active. Deleting a file while Tempest is running restores that file's
+remain active. Deleting a file while Fogbow is running restores that file's
 defaults; a file missing at startup also uses defaults. `{}` is a valid default
 settings file and `[]` is a valid default keymap.
 
@@ -234,12 +240,12 @@ not trigger a configuration reload.
 
 ## EditorConfig
 
-For each opened file, Tempest reads matching `.editorconfig` sections from its
+For each opened file, Fogbow reads matching `.editorconfig` sections from its
 directory up to the project root or a file with `root = true`. Nearer files and
 later matching sections override earlier values. Section globs support `*`,
 `**`, `?`, character classes such as `[ab]`, and alternatives such as `{ts,tsx}`.
 Resolution uses the canonical file path, stays within the project root, and
-applies in **untrusted folders too**. Tempest resolves properties on open
+applies in **untrusted folders too**. Fogbow resolves properties on open
 and refreshes open files when you save `.editorconfig` or it changes on disk.
 
 The five applied keys are:
@@ -283,9 +289,9 @@ expanded when recent projects are available.
 
 | Identifier | Title | Default key | Availability |
 |---|---|---|---|
-| `About` | About Tempest | `Unbound` | Built |
+| `About` | About Fogbow | `Unbound` | Built |
 | `Settings` | Settings… | `cmd-,` | Built |
-| `Quit` | Quit Tempest | `cmd-q` | Built |
+| `Quit` | Quit Fogbow | `cmd-q` | Built |
 | `NewFile` | New File | `cmd-n` | Built |
 | `OpenFolder` | Open Folder… | `cmd-o` | Built |
 | `OpenRecent` | Open Recent | `Unbound` | Built |
@@ -660,7 +666,7 @@ trailing newline so pasting inserts it above the current line.
 
 Toggle Comment uses `//` in TypeScript/JavaScript and approved JSONC files:
 `tsconfig.json`, `jsconfig.json`, `tsconfig.*.json`, `jsconfig.*.json`, and the
-settings/keymap paths loaded by Tempest. TypeScript reads extended compiler configurations as JSONC,
+settings/keymap paths loaded by Fogbow. TypeScript reads extended compiler configurations as JSONC,
 so the dotted compiler-config names retain comment support. Other JSON files
 have no comment action. Among JSX children, a current syntax tree selects
 `{/* … */}`; a command waits at most 100 ms for a fresh tree before using the
@@ -673,7 +679,7 @@ Reindent Lines rewrites the leading whitespace of the selected lines (or each ca
 ⌘Y also opens Quick Definition when the editor has focus.
 
 ⌃V opens **VCS Operations…** in a Git repository, matching JetBrains on macOS.
-It replaces AppKit page-down in Tempest text views. A focused terminal receives
+It replaces AppKit page-down in Fogbow text views. A focused terminal receives
 the original literal-next byte `0x16`. Type to filter, press Enter to run the
 selected action, or use 1–9 with an empty query. **Rollback Hunk** is disabled
 unless the active document has a change at the caret.
@@ -783,20 +789,20 @@ local inspector address, or select the terminal offer from the attach picker.
 
 ## Welcome screen and project layout
 
-Start Tempest without a folder argument to see the welcome screen. Search up
+Start Fogbow without a folder argument to see the welcome screen. Search up
 to 50 recent projects, choose Open Folder or Clone Repository, or open Settings
 and Keymap in an editor tab. File › Close Project returns to welcome in the
-same window. Older Tempest versions can trim the shared recent-projects list
+same window. Older Fogbow versions can trim the shared recent-projects list
 to 10 when they record a project.
 
-Tempest saves tool window positions, visibility, and sizes for each opened
+Fogbow saves tool window positions, visibility, and sizes for each opened
 folder in `layout/v1/<key>.json` under the application support directory. The
 key identifies the canonical folder so a symlink to the same folder uses the
 same layout. The file stays outside the repository. A corrupt file or an
 unsupported version restores the default layout.
 
 Hide All Tool Windows and Jump to Last Tool Window are unbound by default so
-Tempest can retain the existing editor and tool window shortcuts. Run either
+Fogbow can retain the existing editor and tool window shortcuts. Run either
 action from the command palette or assign a binding in `keymap.json`.
 
 ## Find and context action bindings
@@ -812,14 +818,14 @@ changes in Refactor Preview.
 the editor has focus.
 
 In the Project tree or Search Everywhere, press ⇧Enter on a file result to
-open it in the next editor split. Tempest creates a split to the right if
+open it in the next editor split. Fogbow creates a split to the right if
 the editor has one group. ⇧Enter inserts a line break when the editor has
 focus.
 
 Right-click an editor tab to split, move the tab to another group, or merge
 groups with **Unsplit** or **Unsplit All**. **Split and Move** requires another
 tab in the source group. **Close Others** and **Close All** close tabs in the
-target group. A shared file stays open in its other groups, and Tempest asks
+target group. A shared file stays open in its other groups, and Fogbow asks
 about unsaved changes when closing its last tab.
 
 ## Project check
@@ -851,7 +857,7 @@ You can give it a shortcut in `keymap.json` under `FixAllEslintProblems`.
 In a JavaScript or TypeScript editor, press ⌥⌘L or choose **Edit → Reformat Code**.
 The command formats the whole file or the selected text.
 
-With `prettier.enabled` on, Tempest uses Prettier when a `package.json` from
+With `prettier.enabled` on, Fogbow uses Prettier when a `package.json` from
 the file's folder up to the project root lists `prettier` with a string version
 in `dependencies` or `devDependencies`. A Prettier configuration file is optional.
 The TypeScript formatter handles files without a declaration and all files when
@@ -862,7 +868,7 @@ active JavaScript or TypeScript editor.
 
 ## Actions on save
 
-The `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
+The `actionsOnSave.*` settings default to off. On ⌘S, Fogbow runs the
 enabled actions in order and then applies EditorConfig cleanup before writing
 the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
 undoes the changes made by the run. Save All, save-on-close and quit saves use
@@ -876,7 +882,7 @@ plan uses only these two steps. A save can ask Ruff to format in Power Save
 Mode. If Ruff is unavailable or formatting fails, the run reports the
 reason and continues to write the file.
 
-If you edit the file or start a composition during a run, Tempest discards the
+If you edit the file or start a composition during a run, Fogbow discards the
 pending result and saves the snapshot from the last applied step. Your later
 edits stay in the editor for the next save. An unavailable or failed step is
 recorded and the run continues. TypeScript requests use the language server's
@@ -884,7 +890,7 @@ request timeout. ESLint Fix and Prettier each have a 10-second limit.
 
 While the actions run, the status bar shows **Running actions on save…**.
 Click **×** there, or choose **Cancel Actions on Save** in the Command Palette
-(⇧⌘P), to stop the run for the active file. Tempest saves the snapshot from
+(⇧⌘P), to stop the run for the active file. Fogbow saves the snapshot from
 the last applied step. Any later edits stay in the editor for the next save.
 Escape remains available to the editor and the active input method.
 
@@ -910,13 +916,13 @@ its logical line numbers.
 
 ## Local History
 
-Tempest stores saved project file revisions under
-`~/Library/Application Support/Tempest/local-history/v1/`. Each project has an
+Fogbow stores saved project file revisions under
+`~/Library/Application Support/Fogbow/local-history/v1/`. Each project has an
 event log in `projects/`. File contents are stored once and shared across
 projects. Snapshots can contain sensitive text from the original files.
 
 `localHistory.maxAgeDays` sets the retention age. `localHistory.maxSizeMB` sets
-the size limit for all projects combined. Both settings reject 0. Tempest skips
+the size limit for all projects combined. Both settings reject 0. Fogbow skips
 snapshots of files larger than 8 MiB and files containing NUL bytes or invalid
 UTF-8.
 
@@ -933,7 +939,7 @@ unsaved and writes a closed file to disk. Undo restores the previous text in
 one step. Local History records the text before the revert.
 
 Select text in one range and open **Local History** → **Show History for
-Selection**, or use the Command Palette. Tempest tracks the selected lines
+Selection**, or use the Command Palette. Fogbow tracks the selected lines
 back through consecutive revisions and lists the stored edits that touched
 them. **Revert Selection** and the diff chevrons edit only the tracked lines.
 
@@ -947,7 +953,7 @@ changes. Type to filter by label or path. Select a result to open its revision
 or an expanded change group in Local History. Choose **Revert Group** to
 restore the stored versions of all files in that group.
 
-The default Option-Shift-C binding replaces typing **Ç** in Tempest while the
+The default Option-Shift-C binding replaces typing **Ç** in Fogbow while the
 shortcut is available. Press it again to close the popup.
 
 Click **Filter revisions** in a History tab or choose **Filter Revisions** from
@@ -964,14 +970,14 @@ revisions as needed to meet the size limit, even when a file has only one revisi
 
 In a trusted project, choose **Run File** in the Command Palette, press
 Control-Shift-R, or choose **Run 'filename'** in the editor or Project tree
-context menu. Tempest runs the on-disk `.ts`, `.mts`, or `.cts` file from its
+context menu. Fogbow runs the on-disk `.ts`, `.mts`, or `.cts` file from its
 nearest package folder and opens its console in **Run**. Non-test TypeScript
 files do not have a run gutter marker.
 
-Tempest uses Node.js type stripping by default on Node 22.18+ within the 22.x
+Fogbow uses Node.js type stripping by default on Node 22.18+ within the 22.x
 series and on Node 23.6 and later. It passes `--experimental-strip-types` on
 22.6–22.17 and 23.0–23.5. On older versions, it looks for a declared and
-installed project-local `tsx`, then `ts-node`. If neither is available, Tempest
+installed project-local `tsx`, then `ts-node`. If neither is available, Fogbow
 shows which tools or Node versions you can install.
 
 Node's built-in stripping requires explicit import extensions and ignores
@@ -993,7 +999,7 @@ the Project tree context menu on a `tsconfig*.json` file to compile it directly.
 
 ## Install notice
 
-In a trusted project, Tempest checks the root package on open, on manifest or
+In a trusted project, Fogbow checks the root package on open, on manifest or
 lockfile changes, and when an install in **Run** exits. npm, pnpm, and Yarn
 Classic look for `node_modules` and their respective install markers
 (`.package-lock.json`, `.modules.yaml`, and `.yarn-integrity`). Yarn Berry
@@ -1002,7 +1008,7 @@ without `node_modules`. A missing marker or a marker over two seconds older
 than the newest input is stale. pnpm includes `pnpm-workspace.yaml` in its
 inputs. Bun checks for `node_modules`.
 
-Tempest remembers the dependency fingerprint of a fresh or successful
+Fogbow remembers the dependency fingerprint of a fresh or successful
 install. Missing `node_modules` brings the notice back even at that
 fingerprint, unless it was dismissed there. Dismissal also lasts across reopen
 for that fingerprint. Changing
@@ -1021,7 +1027,7 @@ server's Node heap limit. The default is 4096 MB. Use `0` for Auto, which lets N
 choose its heap limit. Save the file and run **Restart Language Server** from
 the Command Palette to apply the new limit.
 
-A positive integer in `TEMPEST_TSSERVER_MAX_MEMORY_MB` when Tempest starts takes
+A positive integer in `FOGBOW_TSSERVER_MAX_MEMORY_MB` when Fogbow starts takes
 precedence over the setting.
 
 ## Code style
@@ -1039,14 +1045,14 @@ sources apply. Each row lists its sources in order of precedence.
 | Import path style | `codeStyle.importPathStyle` → default | Same |
 
 Prettier's defaults are two spaces per indent, double quotes, semicolons,
-`all` trailing commas and spaces inside braces. In tabs mode, Tempest uses the
+`all` trailing commas and spaces inside braces. In tabs mode, Fogbow uses the
 editor's displayed tab width as its indent size. Import quotes use the same
 quote preference as other strings. The TypeScript formatter has no option for
 trailing commas. Prettier uses its own configuration when it formats.
 
 For an ESLint style rule, an active `@stylistic` rule takes precedence over the
-matching core rule. In untrusted folders, Tempest uses EditorConfig and
-settings. A sourced value from the settings registry shows **Tempest settings**
+matching core rule. In untrusted folders, Fogbow uses EditorConfig and
+settings. A sourced value from the settings registry shows **Fogbow settings**
 when it differs from the registry default and **default** when it matches.
 
 ## Settings dialog
@@ -1103,11 +1109,11 @@ bookmark. Choosing a mnemonic used on another bookmark moves the shortcut to the
 current line and leaves the other bookmark in place.
 
 Press ⌃0–⌃9 to jump to a digit bookmark. For a letter, press ⌘F3 and then
-the letter. Tempest already uses ⌃G, ⌃R, ⌃T and ⌃V for other actions.
+the letter. Fogbow already uses ⌃G, ⌃R, ⌃T and ⌃V for other actions.
 Show Bookmarks (⌘F3) also supports arrow keys and Enter for any bookmark.
 
 macOS can claim ⌃digit for **Switch to Desktop N**. To use that digit in
-Tempest, change the shortcut in **System Settings → Keyboard → Keyboard
+Fogbow, change the shortcut in **System Settings → Keyboard → Keyboard
 Shortcuts → Mission Control** or rebind the corresponding bookmark action in
 `keymap.json`.
 
@@ -1156,7 +1162,7 @@ With a project open, press ⇧⌘N or choose **File → New Scratch File…**. T
 filter the installed languages or choose **Plain Text**. Press Enter or click
 to create and open the file.
 
-Tempest saves scratch files in `~/Library/Application Support/Tempest/scratches/`.
+Fogbow saves scratch files in `~/Library/Application Support/Fogbow/scratches/`.
 It uses the first available name for the chosen extension, such as `scratch.ts`,
 `scratch_1.ts`, or `scratch_2.ts`. Pickers and project diagnostics display paths
 such as `Scratches/scratch.ts`.
@@ -1227,7 +1233,7 @@ its watcher rules from this page. [File Watchers settings](file-watchers.md#sett
 
 In **Frameworks → Import aliases**, choose Automatic discovery or select one
 project-relative bundler config in Manual mode. The selection is stored in
-`.tempest/resolve.json`. [Import alias resolution](alias-resolution.md)
+`.fogbow/resolve.json`. [Import alias resolution](alias-resolution.md)
 
 ## Scopes
 
@@ -1282,7 +1288,7 @@ Escape cancels the marked span.
 ## Agents
 
 Open **Settings → Tools → Agents** or search for **Agents Settings…** in the
-Command Palette. In a trusted project, the page shows which executables Tempest
+Command Palette. In a trusted project, the page shows which executables Fogbow
 found. Use **Copy** beside a missing agent's installation command.
 
 | Control | What it changes |

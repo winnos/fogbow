@@ -1,0 +1,21 @@
+[package]
+name = "fogbow-dap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-process = { path = "../fogbow-process" }
+fogbow-project = { path = "../fogbow-project" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
+
+[target.'cfg(unix)'.dependencies]
+tree-sitter.workspace = true
+tree-sitter-javascript.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

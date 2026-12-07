@@ -1,10 +1,10 @@
 # Local history core
 
-`tempest-history` provides synchronous file history for a background executor.
+`fogbow-history` provides synchronous file history for a background executor.
 Open a `HistoryStore` with the per-user app-support directory, such as
-`~/Library/Application Support/Tempest` on macOS. The caller invokes `record`
+`~/Library/Application Support/Fogbow` on macOS. The caller invokes `record`
 with the saved bytes after a successful save. Wiring that call into the editor
-save flow is part of the UI milestone. [History API](../crates/tempest-history/src/lib.rs)
+save flow is part of the UI milestone. [History API](../crates/fogbow-history/src/lib.rs)
 · [File saving](file-saving.md)
 
 ## Storage and recovery
@@ -25,7 +25,7 @@ Identical contents across files share a blob. `record` skips an unchanged
 revision and any file over 8 MiB. An unchanged snapshot can still repair a
 missing or damaged blob. Revision IDs increase across the store.
 `revisions` lists the newest first and `content` verifies the stored hash.
-[Store implementation](../crates/tempest-history/src/store.rs)
+[Store implementation](../crates/fogbow-history/src/store.rs)
 
 `atomic::write` syncs the staged file before the rename and syncs the parent
 directory after it. Readers return `HistoryError::Corrupt` for an unreadable
@@ -33,8 +33,8 @@ index. `record` moves that index to a `.json.corrupt-<ms>` sibling before
 creating a fresh index. If any active or quarantined index is unreadable,
 `prune` preserves all blobs and returns `HistoryError::Corrupt`. Retention can
 still trim readable active indexes. Automatic pruning preserves the blobs and
-lets `open` and `record` proceed. [Atomic write](../crates/tempest-project/src/atomic.rs)
-· [Retention implementation](../crates/tempest-history/src/retention.rs)
+lets `open` and `record` proceed. [Atomic write](../crates/fogbow-project/src/atomic.rs)
+· [Retention implementation](../crates/fogbow-history/src/retention.rs)
 
 ## Retention
 
@@ -59,4 +59,4 @@ write the project file outside that lock.
 `diff` compares
 any two `Side::Revision` or `Side::Content` values and returns line hunks. A NUL
 byte on either side produces `HistoryError::Binary`.
-[Diff model](../crates/tempest-diff/src/lib.rs)
+[Diff model](../crates/fogbow-diff/src/lib.rs)

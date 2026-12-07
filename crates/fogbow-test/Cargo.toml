@@ -1,0 +1,23 @@
+[package]
+name = "fogbow-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-process = { path = "../fogbow-process" }
+fogbow-project = { path = "../fogbow-project" }
+fogbow-syntax = { path = "../fogbow-syntax" }
+tree-sitter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+globset = "=0.4.21"
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde", "std"] }
+
+[target.'cfg(unix)'.dependencies]
+fogbow-interpreter = { path = "../fogbow-interpreter" }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

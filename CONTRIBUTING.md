@@ -1,4 +1,4 @@
-# Contributing to Tempest
+# Contributing to Fogbow
 
 ## Prerequisites
 
@@ -43,7 +43,7 @@ python3 scripts/test-perf.py
 ```
 
 - **License check** applies the [dependency license policy](deny.toml), including its exact-version exceptions.
-- **Layering check** allows only `tempest` and `tempest-ui` to depend on GPUI. It keeps `tempest-lsp` independent of `tempest-ui` and `tempest-syntax`, and keeps `tempest-ui/src/state/` free of GPUI.
+- **Layering check** allows only `fogbow` and `fogbow-ui` to depend on GPUI. It keeps `fogbow-lsp` independent of `fogbow-ui` and `fogbow-syntax`, and keeps `fogbow-ui/src/state/` free of GPUI.
 - **Token check** guards the theme adapter boundary and flags raw colors, sizes, fonts and fixed style helpers in UI code.
 - **Performance script tests** check the Python measurement and comparison tools. For native measurements, keep the release executable fixed for the set and use the approved targets and fixture pins. [Measurement guide](docs/performance-measurement.md)
 
@@ -56,21 +56,21 @@ Also run these locally when your change touches them:
 - `scripts/test-native-watch.sh`: FSEvents delivery has no latency bound on a shared runner.
 - `scripts/shots.sh`: needs an interactive display and Screen Recording permission.
 - `scripts/perf.sh`: needs a fixed release executable and a specific display.
-- `cargo build --release -p tempest`. The app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
+- `cargo build --release -p fogbow`. The app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
 - Ignored tests that need live services or pinned installs: MySQL, PostgreSQL, SSH, Chrome, debugpy, Cypress, the framework and Python fixtures, and the large TypeScript fixture.
 
 ## Screenshots and input
 
 Every new UI surface needs screenshot scenes in Squall Dark and Squall
 Light. Register a named scene in the `SCENES` list in
-[`crates/tempest-ui/src/state/scenes.rs`](crates/tempest-ui/src/state/scenes.rs)
+[`crates/fogbow-ui/src/state/scenes.rs`](crates/fogbow-ui/src/state/scenes.rs)
 with the steps that arrange its state. Build a release executable, then
 pass a capture label and the scene names to `scripts/shots.sh`. This
 example captures the `main` and `completion-doc` scenes in both themes.
 
 ```sh
 fixtures/ts-sample/prepare.sh
-cargo build --release -p tempest
+cargo build --release -p fogbow
 scripts/shots.sh my-change main completion-doc
 ```
 
@@ -110,7 +110,7 @@ reviewing pull requests from forks.
 
 ## Review, conduct and security
 
-Tempest has one maintainer, @winnos, who reviews and merges every pull request.
+Fogbow has one maintainer, @winnos, who reviews and merges every pull request.
 Reviews are best effort. Everyone taking part in the project is expected to
 follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities
 privately, as described in the [security policy](SECURITY.md), not in a public
@@ -119,7 +119,7 @@ issue.
 ## Contribution license
 
 Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in Tempest by you, as defined in the Apache-2.0
+submitted for inclusion in Fogbow by you, as defined in the Apache-2.0
 license, shall be dual licensed as MIT OR Apache-2.0, without any additional
 terms or conditions.
 [MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE)

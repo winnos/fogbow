@@ -1,0 +1,23 @@
+[package]
+name = "fogbow-run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-dap = { path = "../fogbow-dap" }
+serde.workspace = true
+serde_json.workspace = true
+fogbow-process = { path = "../fogbow-process" }
+fogbow-project = { path = "../fogbow-project" }
+shlex.workspace = true
+sha2.workspace = true
+unicode-ident = "=1.0.27"
+
+[target.'cfg(unix)'.dependencies]
+fogbow-interpreter = { path = "../fogbow-interpreter" }
+
+[dev-dependencies]
+tempfile.workspace = true
+libc.workspace = true

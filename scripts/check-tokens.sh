@@ -7,7 +7,7 @@ import json
 import re
 import sys
 
-root = Path('crates/tempest-ui/src')
+root = Path('crates/fogbow-ui/src')
 adapter = root / 'theme_adapter.rs'
 state_theme = root / 'state/theme'
 errors = []
@@ -33,7 +33,7 @@ banned_methods |= {'text_xs', 'text_sm', 'text_base', 'text_lg', 'text_xl', 'tex
                    'underline', 'line_through', 'text_decoration_0', 'text_decoration_1', 'text_decoration_2',
                    'text_decoration_4', 'text_decoration_8', 'debug', 'debug_below',
                    'shadow_2xs', 'shadow_xs', 'shadow_sm', 'shadow_md', 'shadow_lg', 'shadow_xl', 'shadow_2xl'}
-scales = json.loads(Path('crates/tempest-ui/theme/scales.json').read_text())
+scales = json.loads(Path('crates/fogbow-ui/theme/scales.json').read_text())
 families = [scales['font']['ui']['gpui'], scales['font']['code']['family'], *scales['font']['code']['fallback']]
 patterns = [
     ('literal colour', r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b|\b0x[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b'),
@@ -43,7 +43,7 @@ patterns = [
     ('font family literal', r'"(?:' + '|'.join(re.escape(family) for family in families) + r')"|\b(?:font|font_family)\s*\(\s*"'),
     ('lint suppression outside adapter', r'#\s*!?\s*\[\s*(?:allow|expect)\s*\([^]]*disallowed_methods'),
 ]
-for directory in [root, Path('crates/tempest/src')]:
+for directory in [root, Path('crates/fogbow/src')]:
     for path in sorted(directory.rglob('*.rs')):
         if path == adapter or state_theme in path.parents:
             continue

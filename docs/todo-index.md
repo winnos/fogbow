@@ -1,12 +1,12 @@
 # TODO index
 
-`tempest-todo` finds markers in source comments and groups them by file or
+`fogbow-todo` finds markers in source comments and groups them by file or
 pattern. The built-in regexes match `TODO` and `FIXME` as whole words,
 case-insensitively. Callers can add named regexes with their own case flag.
 The first match on a comment line wins, with pattern order breaking ties.
 Consecutive, more-indented comment lines without a marker extend the item
 until a blank comment line, a gap or a line with insufficient indentation.
-[Public exports](../crates/tempest-todo/src/lib.rs)
+[Public exports](../crates/fogbow-todo/src/lib.rs)
 
 ## Comment rules
 
@@ -23,7 +23,7 @@ until a blank comment line, a gap or a line with insufficient indentation.
 Plain JSON and unlisted types are skipped. The JavaScript lexer uses the previous
 significant token to distinguish regex literals from division. Ambiguous syntax
 and shell heredocs can affect comment detection.
-[File types](../crates/tempest-todo/src/language.rs) · [Comment lexer](../crates/tempest-todo/src/lexer.rs)
+[File types](../crates/fogbow-todo/src/language.rs) · [Comment lexer](../crates/fogbow-todo/src/lexer.rs)
 
 ## Project scans and updates
 
@@ -36,7 +36,7 @@ A watcher `Changes` batch rescans `Changed` paths and drops
 or removal, rebuilds the index. `scan_text` also accepts
 caller-provided text, with zero-based line and byte-column positions.
 The index stays in memory. Scanning requires no folder trust and makes no
-network requests. [Project index](../crates/tempest-todo/src/index.rs)
+network requests. [Project index](../crates/fogbow-todo/src/index.rs)
 
 ## TODO tool window
 

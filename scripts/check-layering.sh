@@ -10,28 +10,28 @@ import sys
 
 errors = []
 for package in [
-    'tempest-text', 'tempest-syntax', 'tempest-lsp', 'tempest-project', 'tempest-format',
-    'tempest-process', 'tempest-diff', 'tempest-git', 'tempest-history', 'tempest-run',
-    'tempest-dap', 'tempest-test', 'tempest-audit', 'tempest-http',
-    'tempest-emmet', 'tempest-bookmarks', 'tempest-todo',
-    'tempest-resolve', 'tempest-npm', 'tempest-watchers', 'tempest-scopes',
-    'tempest-frameworks', 'tempest-scaffold',
-    'tempest-cssmodules', 'tempest-langlevel',
-    'tempest-interpreter', 'tempest-preview', 'tempest-runany', 'tempest-db',
-    'tempest-plugins', 'tempest-json',
-    'tempest-python',
-    'tempest-agent',
+    'fogbow-text', 'fogbow-syntax', 'fogbow-lsp', 'fogbow-project', 'fogbow-format',
+    'fogbow-process', 'fogbow-diff', 'fogbow-git', 'fogbow-history', 'fogbow-run',
+    'fogbow-dap', 'fogbow-test', 'fogbow-audit', 'fogbow-http',
+    'fogbow-emmet', 'fogbow-bookmarks', 'fogbow-todo',
+    'fogbow-resolve', 'fogbow-npm', 'fogbow-watchers', 'fogbow-scopes',
+    'fogbow-frameworks', 'fogbow-scaffold',
+    'fogbow-cssmodules', 'fogbow-langlevel',
+    'fogbow-interpreter', 'fogbow-preview', 'fogbow-runany', 'fogbow-db',
+    'fogbow-plugins', 'fogbow-json',
+    'fogbow-python',
+    'fogbow-agent',
 ]:
     tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'all', '--prefix', 'none', '--edges', 'normal,build,dev', '-p', package], text=True)
     names = {line.split()[0] for line in tree.splitlines() if line.strip()}
     forbidden = sorted(name for name in names if name.startswith('gpui'))
     if forbidden:
         errors.append(f'{package}: forbidden GUI dependencies: {", ".join(forbidden)}')
-    if package == 'tempest-lsp':
-        for name in ['tempest-ui', 'tempest-syntax']:
+    if package == 'fogbow-lsp':
+        for name in ['fogbow-ui', 'fogbow-syntax']:
             if name in names:
                 errors.append(f'{package}: forbidden dependency: {name}')
-state = Path('crates/tempest-ui/src/state')
+state = Path('crates/fogbow-ui/src/state')
 if not state.is_dir():
     errors.append(f'missing state directory: {state}')
 else:
@@ -42,7 +42,7 @@ else:
         ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1'], text=True))
     packages = {package['id']: package for package in metadata['packages']}
     nodes = {node['id']: node for node in metadata['resolve']['nodes']}
-    ui = next(package for package in metadata['packages'] if package['name'] == 'tempest-ui')
+    ui = next(package for package in metadata['packages'] if package['name'] == 'fogbow-ui')
     def gui_closure(package_id, seen=None):
         seen = set() if seen is None else seen
         if package_id in seen:

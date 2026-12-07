@@ -1,8 +1,0 @@
-[
-  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"tempest","title":"Tempest","version":"{VERSION}"}}}},
-  {"send":{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}},
-  {"expect":{"id":2,"method":"session/load","params":{"sessionId":"sess-fixture-0001","cwd":"{ROOT}","mcpServers":[]}}},
-  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A saved reply"}}}}},
-  {"send":{"id":2,"result":null}},
-  {"hold":true}
-]

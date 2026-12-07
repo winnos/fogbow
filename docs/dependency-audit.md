@@ -1,6 +1,6 @@
 # Dependency audit
 
-`tempest-audit` is the Unix backend for an explicit dependency audit request.
+`fogbow-audit` is the Unix backend for an explicit dependency audit request.
 The caller supplies the project root, the directory containing the target
 `package.json`, the per-user trust store directory, and the tool `PATH`.
 
@@ -11,7 +11,7 @@ Yarn's version probe and graph query.
 
 ## Commands
 
-The core uses `tempest-run` package-manager detection and runs the selected
+The core uses `fogbow-run` package-manager detection and runs the selected
 executable with the audited package as its working directory.
 
 | Package manager | Commands |
@@ -25,8 +25,8 @@ The `packageManager` version selects Yarn Classic (major 0 or 1) or Yarn Berry
 (major 2 and later). If the declaration lacks a usable version, the core runs
 `yarn --version` once. Bun returns `AuditError::UnsupportedManager`.
 
-The package manager contacts its configured registry. Tempest invokes it
-only for the explicit request, through `tempest_process::collect`. A single
+The package manager contacts its configured registry. Fogbow invokes it
+only for the explicit request, through `fogbow_process::collect`. A single
 120-second deadline covers the sequence of processes, and each process has
 a 64 MiB stdout cap. The process collector allows a brief termination grace
 period when cleaning up a timed-out process group.
@@ -79,9 +79,9 @@ run with fake package-manager executables on an isolated `PATH`.
 configured registry. It runs the audit for the open `package.json` or the
 project root in a trusted folder. The `audit_cancellable` entry point uses the
 same process sequence and reaps the package manager's process group on
-cancellation. Tempest cancels a running check when quitting or switching
+cancellation. Fogbow cancels a running check when quitting or switching
 projects.
 
-Tempest caches the package name, vulnerable range, advisory ID and severity
+Fogbow caches the package name, vulnerable range, advisory ID and severity
 for direct hits, with the check time and lockfile hash. The hover and upgrade
 fix read that subset locally. [npm version hints](npm-version-hints.md#candidates-from-a-dependency-check)

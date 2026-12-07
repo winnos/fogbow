@@ -1,12 +1,12 @@
 # Local preview server
 
-`tempest-preview` serves a folder over HTTP/1 on IPv4 loopback and tells open pages to reload when files change. Call `PreviewServer::start` with the folder to serve and keep one server handle per canonical root. Dropping the handle closes the listener, ends connections and joins the HTTP thread. [Public API](../crates/tempest-preview/src/lib.rs)
+`fogbow-preview` serves a folder over HTTP/1 on IPv4 loopback and tells open pages to reload when files change. Call `PreviewServer::start` with the folder to serve and keep one server handle per canonical root. Dropping the handle closes the listener, ends connections and joins the HTTP thread. [Public API](../crates/fogbow-preview/src/lib.rs)
 
 ## Address and port
 
 `PORT_WINDOW` is 31500 through 31999. To compute `preferred_port`, take the SHA-256 digest of the canonical directory's platform-encoded path bytes, interpret the first eight bytes as a big-endian unsigned integer, take its remainder modulo 500 and add 31500. The server starts there and probes upward, wrapping from 31999 to 31500. It tries each port at most once.
 
-A successful loopback connect within 50 ms or a bind that reports an address in use advances the probe. The connect check detects a foreign listener on a wildcard address before Tempest attempts to bind that port on loopback. The final bind still decides whether Tempest can take the slot. Exhausting the window returns `PreviewError::NoFreePort`. If the same slots are free, restarting the same root reuses its port.
+A successful loopback connect within 50 ms or a bind that reports an address in use advances the probe. The connect check detects a foreign listener on a wildcard address before Fogbow attempts to bind that port on loopback. The final bind still decides whether Fogbow can take the slot. Exhausting the window returns `PreviewError::NoFreePort`. If the same slots are free, restarting the same root reuses its port.
 
 The listener binds only `127.0.0.1`. Read the selected address with `PreviewServer::addr` or build a URL with `PreviewServer::url` using a root-relative UTF-8 path. URLs use `127.0.0.1` because `localhost` can resolve to IPv6 first and reach a different service.
 
@@ -30,13 +30,13 @@ The server checks the host, origin and fetch metadata before dispatching the met
 
 Path resolution ignores the query string and decodes each path segment independently. Directories have no generated listing. File responses carry `Content-Type`, `Content-Length`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The MIME type comes from the file extension and defaults to `application/octet-stream` for unrecognized extensions. The server adds `Cross-Origin-Resource-Policy: same-origin` to every response it handles and sends no CORS headers. Hyper can reject malformed HTTP framing before it reaches the handler.
 
-`PreviewServer::start` works with untrusted roots. Serving files executes no project code in Tempest. Opening a served page can run the project's JavaScript in the browser. Cookies are shared by host across ports, so a page served on `127.0.0.1` may share cookies with other local services. The UI can gate the menu action if its trust policy requires it.
+`PreviewServer::start` works with untrusted roots. Serving files executes no project code in Fogbow. Opening a served page can run the project's JavaScript in the browser. Cookies are shared by host across ports, so a page served on `127.0.0.1` may share cookies with other local services. The UI can gate the menu action if its trust policy requires it.
 
 ## Live reload
 
-`GET /__tempest/reload` opens a `text/event-stream` response that starts with a comment. Each subsequent notification sends a `data:` field containing a JSON list of served-root-relative paths with slash separators. An empty list reloads everything, including when the watcher requests a rescan or a subscriber falls behind. Call `PreviewServer::notify_reload` to send a notification explicitly.
+`GET /__fogbow/reload` opens a `text/event-stream` response that starts with a comment. Each subsequent notification sends a `data:` field containing a JSON list of served-root-relative paths with slash separators. An empty list reloads everything, including when the watcher requests a rescan or a subscriber falls behind. Call `PreviewServer::notify_reload` to send a notification explicitly.
 
-`GET /__tempest/reload.js` serves the built-in client. It opens an `EventSource` and reloads the page on a message. The `/__tempest/` prefix is reserved. Other paths under it return 404 even if a file exists there.
+`GET /__fogbow/reload.js` serves the built-in client. It opens an `EventSource` and reloads the page on a message. The `/__fogbow/` prefix is reserved. Other paths under it return 404 even if a file exists there.
 
 The server injects the script into HTML up to and including 16 MiB, before the last case-insensitive `</body>` tag or at the end if the tag is absent. GET and HEAD report the injected length. Non-HTML files and HTML larger than 16 MiB stream in 64 KiB chunks and preserve their original bytes.
 

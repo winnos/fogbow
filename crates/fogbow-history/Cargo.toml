@@ -1,0 +1,16 @@
+[package]
+name = "fogbow-history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-diff = { path = "../fogbow-diff" }
+fogbow-project = { path = "../fogbow-project" }
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

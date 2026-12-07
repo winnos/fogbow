@@ -189,8 +189,8 @@ available afterward.
 
 If any affected files are closed, the Find window asks for confirmation in the
 replacement row. The warning gives the number of closed files whose changes
-cannot be undone in Tempest. Each closed file receives one atomic write after
-Tempest records its previous bytes in [local history](local-history.md). Files
+cannot be undone in Fogbow. Each closed file receives one atomic write after
+Fogbow records its previous bytes in [local history](local-history.md). Files
 above the history store's 8 MiB limit, or whose revision could not be recorded,
 are skipped. The outcome also reports read-only files and files that changed
 since the preview. Rerun the search to refresh stale matches.

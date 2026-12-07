@@ -13,14 +13,14 @@ scripts/check-layering.sh
 scripts/check-tokens.sh
 cargo clippy --workspace -- -D clippy::disallowed_methods
 python3 scripts/test-perf.py
-cargo build --release -p tempest
+cargo build --release -p fogbow
 ```
 
 # Layering
 
-Only tempest and tempest-ui may depend on gpui crates. tempest-lsp must
-not depend on tempest-ui or tempest-syntax. Files under
-tempest-ui/src/state/ must remain gpui-free.
+Only fogbow and fogbow-ui may depend on gpui crates. fogbow-lsp must
+not depend on fogbow-ui or fogbow-syntax. Files under
+fogbow-ui/src/state/ must remain gpui-free.
 
 # Clean room
 

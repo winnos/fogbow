@@ -1,6 +1,6 @@
 # JSON core
 
-`tempest-json` is the native, gpui-free backend for recovering JSON, JSONC and
+`fogbow-json` is the native, gpui-free backend for recovering JSON, JSONC and
 JSON5 parsing, schema validation, completion and hover. It implements the
 JSON language support previously assigned to `vscode-json-language-server`
 in the feature spec. The editor validates open JSON-family documents on its
@@ -19,11 +19,11 @@ The editor chooses the dialect by filename and extension.
 
 | Dialect | Files |
 | --- | --- |
-| JSONC | `*.jsonc`, `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `jsconfig.*.json`, `.vscode/*.json`, `.devcontainer.json`, `.devcontainer/devcontainer.json`, `.eslintrc.json`, `.eslintrc`, `.tempest/run.json` |
+| JSONC | `*.jsonc`, `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `jsconfig.*.json`, `.vscode/*.json`, `.devcontainer.json`, `.devcontainer/devcontainer.json`, `.eslintrc.json`, `.eslintrc`, `.fogbow/run.json` |
 | JSON5 | `*.json5`, `.babelrc` |
-| JSON | Other `*.json`, including the remaining `.tempest/*.json`, and `.prettierrc` |
+| JSON | Other `*.json`, including the remaining `.fogbow/*.json`, and `.prettierrc` |
 
-Tempest's resolved user `settings.json` and `keymap.json` paths use JSONC
+Fogbow's resolved user `settings.json` and `keymap.json` paths use JSONC
 and retain the `json` registry ID.
 
 Extensionless `.eslintrc` and `.prettierrc` can contain YAML. The editor
@@ -32,7 +32,7 @@ and C-style comments is `{` or `[`. Other starting tokens leave the buffer
 as plain text. The comment command still uses the filename's rules.
 
 JSON and JSONC highlighting use the tree-sitter JSON grammar. JSON5
-highlighting uses the `tempest-json` tokenizer. JSON5 folding and bracket
+highlighting uses the `fogbow-json` tokenizer. JSON5 folding and bracket
 matching use the JSON grammar and can miss pairs in JSON5-specific syntax.
 
 Use one `Resolver` across edits to reuse compiled schemas. The source, ranges
@@ -43,7 +43,7 @@ and apply the editor's folder trust policy before allowing local reads.
 ```rust
 use std::path::Path;
 
-use tempest_json::{
+use fogbow_json::{
     CompletionItem, Diagnostic, Document, LineIndex, Mappings, Mode, Resolved, Resolver,
     complete, parse, validate,
 };
@@ -111,7 +111,7 @@ ends using `LineIndex::position`.
 ```rust
 use std::ops::Range;
 
-use tempest_json::{LineIndex, Position};
+use fogbow_json::{LineIndex, Position};
 
 pub fn lsp_range(index: &LineIndex<'_>, range: Range<usize>) -> ((u32, u32), (u32, u32)) {
     let start: Position = index.position(range.start);
@@ -161,7 +161,7 @@ uses canonical filesystem paths and applies to the schema and its local
 references. A refused target produces a warning on the `$schema` value.
 Pass `None` to lift the restriction.
 
-Every tier checks bundled IDs and aliases first, including `tempest://`
+Every tier checks bundled IDs and aliases first, including `fogbow://`
 and `vscode://` targets. Other HTTP and HTTPS targets use explicitly
 registered schema text.
 `Resolver::add_schema(&mut self, uri: &str, text: &str)` returns a
@@ -194,7 +194,7 @@ The resolver uses registered schema text for remote references.
 
 The bundle filename is the short name followed by `.json`. The three
 VS Code configuration schemas cover common fields, and their canonical
-IDs use `tempest://schemas/<short-name>.json`. The path patterns select
+IDs use `fogbow://schemas/<short-name>.json`. The path patterns select
 these files in the project's `.vscode` directory.
 
 `bundled()` returns the `BundledSchema` records. `bundled_by_name`
@@ -203,12 +203,12 @@ accepts the canonical ID and any listed alias, with an optional empty
 fragment. SchemaStore IDs also accept the `www.schemastore.org` and
 `json.schemastore.org` hosts, HTTP and HTTPS, and an optional `.json`
 suffix. Source revisions, hashes and licensing are recorded in
-[the bundled schema provenance](../crates/tempest-json/schemas/PROVENANCE.md)
+[the bundled schema provenance](../crates/fogbow-json/schemas/PROVENANCE.md)
 and [third-party notices](../THIRD-PARTY-NOTICES.md).
 
 ## Editor schema associations
 
-Tempest checks a document's `$schema` first, then the first matching
+Fogbow checks a document's `$schema` first, then the first matching
 `json.schemas` entry in user settings, then the
 bundled catalogue. Entries use source order. A glob containing `/` matches
 the project-relative path. Other globs match the filename. Targets can be
@@ -217,10 +217,10 @@ names such as `package`. A URL outside the local catalogue or registered
 schemas stays offline. Open JSON documents are checked again when the
 mapping changes. See the example in [user settings](settings.md#settings).
 
-Tempest generates fallback schemas for its own configuration paths from
-the settings and action registries. `tempest://schemas/settings` describes
+Fogbow generates fallback schemas for its own configuration paths from
+the settings and action registries. `fogbow://schemas/settings` describes
 known settings, their defaults and their allowed ranges. The
-`tempest://schemas/keymap` schema lists action identifiers with their titles
+`fogbow://schemas/keymap` schema lists action identifiers with their titles
 and accepts `null` for unbinding a key. Association uses the resolved user
 configuration paths, including symlink targets.
 

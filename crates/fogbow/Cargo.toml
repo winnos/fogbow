@@ -1,0 +1,20 @@
+[package]
+name = "fogbow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+futures = "=0.3.34"
+gpui.workspace = true
+gpui-platform.workspace = true
+gpui-component.workspace = true
+signal-hook = "=0.4.6"
+fogbow-project = { path = "../fogbow-project" }
+fogbow-ui = { path = "../fogbow-ui" }
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+libc.workspace = true
+gpui = { workspace = true, features = ["test-support"] }

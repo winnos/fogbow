@@ -1,5 +1,5 @@
 # gpui-pre =0.3.12 re-exports from color.rs and geometry.rs.
-# Token conversion is allowed only in tempest-ui/src/theme_adapter.rs.
+# Token conversion is allowed only in fogbow-ui/src/theme_adapter.rs.
 disallowed-methods = [
     { path = "gpui::rgb", reason = "Convert Squall tokens in theme_adapter.rs" },
     { path = "gpui::rgba", reason = "Convert Squall tokens in theme_adapter.rs" },

@@ -1,6 +1,6 @@
 # Database tools
 
-`tempest-db` is the GPUI-free backend for data sources, query consoles, editable
+`fogbow-db` is the GPUI-free backend for data sources, query consoles, editable
 result grids, CSV and JSON transfer, and schema models. The application owns
 the service and its Safe Mode switch. The crate has no database UI.
 
@@ -27,7 +27,7 @@ driver connection per console session and leaves LOCAL INFILE disabled.
 
 ## Data sources and secrets
 
-- `<project-root>/.tempest/data-sources.json` is a shared map keyed by source ID.
+- `<project-root>/.fogbow/data-sources.json` is a shared map keyed by source ID.
   Each entry has a display name and an engine (`sqlite`, `postgres` or `mysql`).
   SQLite entries provide a file path. Network entries can provide a host, port,
   database, username and TLS setting. A password key makes the shared file invalid.
@@ -43,7 +43,7 @@ does not use an OS keychain.
 
 Keep the `tokio_postgres` and `mysql_async` log targets at WARN or above.
 Driver logging at lower levels can include SQL or server notices outside
-Tempest's error redaction.
+Fogbow's error redaction.
 
 For network sources with no `tls` field, the exact host values `127.0.0.1`,
 `::1`, and `localhost` default to `disable`. Other hosts and sources with
@@ -69,9 +69,9 @@ Enabling Safe Mode refuses new connections, closes active console sessions
 and stops dedicated schema, grid submit and table transfer operations. An
 interrupted import or submit rolls back work that has yet to commit. If a
 caller-provided reader or writer is blocked, the transfer returns a Safe Mode
-error after that I/O returns. Tempest closes network connections without
+error after that I/O returns. Fogbow closes network connections without
 opening a cancellation socket. A query already running on a server can
-continue there after Tempest closes the socket.
+continue there after Fogbow closes the socket.
 
 ## Console, schema and transfer
 
@@ -102,7 +102,7 @@ values as base64.
   interrupted SELECT can leave the transaction open, as can a statement error.
   Use the reported SQLite transaction state. SQLite grid submit and table
   import use a zero busy timeout and surface a conflicting lock immediately.
-- Results are read-only unless Tempest can verify that every result column
+- Results are read-only unless Fogbow can verify that every result column
   comes from one editable base table and that the result includes the full
   primary key. Expressions, joins, views, incomplete keys and unavailable
   metadata can make a result read-only. MySQL aliases retain the original
@@ -119,14 +119,14 @@ values as base64.
 
 ## Tests
 
-Run the default suite with `cargo test -p tempest-db`. It uses in-process SQLite
+Run the default suite with `cargo test -p fogbow-db`. It uses in-process SQLite
 and test-owned `127.0.0.1` listeners for network admission and startup checks.
 It does not require a database server.
 
 The source logging check produces no output when it finds no logging calls.
 
 ```sh
-grep -rnE '(^|[^A-Za-z0-9_])(tracing|log)::|(^|[^A-Za-z0-9_])(println|eprintln|print|eprint|dbg)!' crates/tempest-db/src
+grep -rnE '(^|[^A-Za-z0-9_])(tracing|log)::|(^|[^A-Za-z0-9_])(println|eprintln|print|eprint|dbg)!' crates/fogbow-db/src
 ```
 
 The default suite does not verify live PostgreSQL or MySQL execution, paging,
@@ -141,17 +141,17 @@ the wrong-password tests require a server that enforces password authentication.
 
 | Setting | PostgreSQL | MySQL or MariaDB |
 | --- | --- | --- |
-| Enable live tests (set to `1`) | `TEMPEST_DB_PG_LIVE` | `TEMPEST_DB_MYSQL_LIVE` |
-| Host | `TEMPEST_DB_PG_HOST` | `TEMPEST_DB_MYSQL_HOST` |
-| Port | `TEMPEST_DB_PG_PORT` | `TEMPEST_DB_MYSQL_PORT` |
-| Database | `TEMPEST_DB_PG_DATABASE` | `TEMPEST_DB_MYSQL_DATABASE` |
-| Username | `TEMPEST_DB_PG_USER` | `TEMPEST_DB_MYSQL_USER` |
-| Password, if used | `TEMPEST_DB_PG_PASSWORD` | `TEMPEST_DB_MYSQL_PASSWORD` |
-| TLS (`disable` or `require`) | `TEMPEST_DB_PG_TLS` | `TEMPEST_DB_MYSQL_TLS` |
+| Enable live tests (set to `1`) | `FOGBOW_DB_PG_LIVE` | `FOGBOW_DB_MYSQL_LIVE` |
+| Host | `FOGBOW_DB_PG_HOST` | `FOGBOW_DB_MYSQL_HOST` |
+| Port | `FOGBOW_DB_PG_PORT` | `FOGBOW_DB_MYSQL_PORT` |
+| Database | `FOGBOW_DB_PG_DATABASE` | `FOGBOW_DB_MYSQL_DATABASE` |
+| Username | `FOGBOW_DB_PG_USER` | `FOGBOW_DB_MYSQL_USER` |
+| Password, if used | `FOGBOW_DB_PG_PASSWORD` | `FOGBOW_DB_MYSQL_PASSWORD` |
+| TLS (`disable` or `require`) | `FOGBOW_DB_PG_TLS` | `FOGBOW_DB_MYSQL_TLS` |
 
 After setting the connection variables for the selected database, run its suite.
 
 ```sh
-TEMPEST_DB_PG_LIVE=1 cargo test -p tempest-db --test db live_postgres:: -- --ignored
-TEMPEST_DB_MYSQL_LIVE=1 cargo test -p tempest-db --test db live_mysql:: -- --ignored
+FOGBOW_DB_PG_LIVE=1 cargo test -p fogbow-db --test db live_postgres:: -- --ignored
+FOGBOW_DB_MYSQL_LIVE=1 cargo test -p fogbow-db --test db live_mysql:: -- --ignored
 ```

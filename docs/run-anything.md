@@ -1,6 +1,6 @@
 # Run Anything core
 
-`tempest-runany` discovers package scripts, ranks runnable suggestions, and starts a selected target under a trusted project root. The caller supplies the project, any run configurations, and the per-user app-support directory. [Public API](../crates/tempest-runany/src/lib.rs)
+`fogbow-runany` discovers package scripts, ranks runnable suggestions, and starts a selected target under a trusted project root. The caller supplies the project, any run configurations, and the per-user app-support directory. [Public API](../crates/fogbow-runany/src/lib.rs)
 
 ## Input grammar
 
@@ -48,13 +48,13 @@ An ASCII space at the start of the raw query skips recording for any suggestion 
 
 ## Execution
 
-On Unix, `execute` takes an `ExecuteRequest` and the project's `TrustStore`. The command route canonicalizes the project root, reloads persisted trust, and canonicalizes the working directory. It accepts the root and directories inside it, including symlinks whose resolved directory stays inside. It reloads trust again immediately before spawning `/bin/sh -c`. A script target uses `tempest_run::run_script`, which applies the same trust double-check and validates that the package is inside the root and the script is declared. Containment applies to the initial working directory. The selected command runs with the user's filesystem permissions.
+On Unix, `execute` takes an `ExecuteRequest` and the project's `TrustStore`. The command route canonicalizes the project root, reloads persisted trust, and canonicalizes the working directory. It accepts the root and directories inside it, including symlinks whose resolved directory stays inside. It reloads trust again immediately before spawning `/bin/sh -c`. A script target uses `fogbow_run::run_script`, which applies the same trust double-check and validates that the package is inside the root and the script is declared. Containment applies to the initial working directory. The selected command runs with the user's filesystem permissions.
 
-Both routes return `Started` with a `tempest_process::Running` handle. Drain its stdout and stderr events to receive the exit status. The process runs in its own group, so requesting termination or dropping the handle signals that group. History is recorded after a successful spawn. A failed spawn creates no history entry. If recording fails, `Started::history` reports the error and the process remains available through the handle.
+Both routes return `Started` with a `fogbow_process::Running` handle. Drain its stdout and stderr events to receive the exit status. The process runs in its own group, so requesting termination or dropping the handle signals that group. History is recorded after a successful spawn. A failed spawn creates no history entry. If recording fails, `Started::history` reports the error and the process remains available through the handle.
 
 The script route always supplies `run` and the script name to the detected manager, starts in the package directory, and overrides only `PATH` in the inherited environment. Use the shell route for extra script arguments or a command configuration with its own working directory. Both routes use pipes for output and closed stdin. Interactive PTY sessions are outside this core's console interface. [Project script core](run-scripts.md) · [Process runner](process-and-pty.md)
 
 `execute_with_env` accepts additional environment variables for both script and
 command targets. The request's `PATH` takes precedence over an extra `PATH`
 entry. The same trust, working-directory and history rules apply.
-[Execution implementation](../crates/tempest-runany/src/execute.rs)
+[Execution implementation](../crates/fogbow-runany/src/execute.rs)

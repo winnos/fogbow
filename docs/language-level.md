@@ -1,6 +1,6 @@
 # JavaScript language level
 
-Set the project language level in `.tempest/language-level.json`. The file
+Set the project language level in `.fogbow/language-level.json`. The file
 accepts JSONC, including comments and trailing commas. Both `level` and
 `folders` are optional.
 
@@ -49,8 +49,8 @@ level and whether an upgrade occurred.
 
 The LSP consumer uses this setting for JavaScript documents. TypeScript
 documents follow the `target` in `tsconfig.json`. The core can be called
-from `tempest-lsp` because its only workspace dependency is
-`tempest-project`.
+from `fogbow-lsp` because its only workspace dependency is
+`fogbow-project`.
 
 ## Diagnostics and edits
 

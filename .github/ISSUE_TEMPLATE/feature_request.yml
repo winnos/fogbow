@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposed behaviour
-      description: Describe what Tempest should do. Mockups are welcome if they are your own work.
+      description: Describe what Fogbow should do. Mockups are welcome if they are your own work.
     validations:
       required: true
   - type: textarea
@@ -23,4 +23,4 @@ body:
   - type: markdown
     attributes:
       value: |
-        Tempest is a clean-room project. Please do not attach code, assets, icons or text copied from GPL editors or from JetBrains products.
+        Fogbow is a clean-room project. Please do not attach code, assets, icons or text copied from GPL editors or from JetBrains products.

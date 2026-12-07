@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Tempest is a pre-release that is built from source. Only the current `main`
+Fogbow is a pre-release that is built from source. Only the current `main`
 branch receives security fixes. There are no binary releases.
 
 ## Reporting a vulnerability
@@ -18,7 +18,7 @@ what an attacker gains. A small project that shows the problem helps most.
 
 ## What to expect
 
-Tempest has a single maintainer, so responses are best effort. You can expect
+Fogbow has a single maintainer, so responses are best effort. You can expect
 an acknowledgement within 7 days. Fixes are prepared in a private advisory and
 published with credit to the reporter, unless you ask not to be named.
 
@@ -26,8 +26,8 @@ published with credit to the reporter, unless you ask not to be named.
 
 Of particular interest is anything that bypasses the project trust prompt, or
 that runs project code, language servers, tasks or debuggers without the user's
-consent. Other vulnerabilities in Tempest itself are welcome through the same
+consent. Other vulnerabilities in Fogbow itself are welcome through the same
 channel.
 
 Please report a vulnerability in a dependency to that dependency's maintainers,
-unless Tempest's use of it creates the problem.
+unless Fogbow's use of it creates the problem.

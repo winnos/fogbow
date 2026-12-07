@@ -24,7 +24,7 @@ PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
 LARGE = ROOT / 'fixtures/large/TypeScript'
 LARGE_UNTRACKED = ROOT / 'fixtures/large-untracked'
 LARGE_UNTRACKED_FILE_COUNT = 27_600
-LARGE_UNTRACKED_MANIFEST = '.git/tempest-fixture.sha256'
+LARGE_UNTRACKED_MANIFEST = '.git/fogbow-fixture.sha256'
 LARGE_LOG = ROOT / 'fixtures/large-log'
 LARGE_LOG_PIN = '7fa20df5d4cf0c127525d3d75a09d072587cf60b'
 LARGE_LOG_ROWS = 100_000
@@ -43,13 +43,13 @@ def binary_digest(path):
 @contextmanager
 def frozen_binary(variable):
     release = ROOT / 'target/release'
-    default = release / 'tempest'
+    default = release / 'fogbow'
     selected = Path(os.environ.get(variable, str(default))).expanduser()
     binary = selected.resolve()
     if ((Path(os.path.abspath(selected)).is_relative_to(release)
          and Path(os.path.abspath(selected)) != default)
-            or (binary.is_relative_to(release.resolve()) and binary != release.resolve() / 'tempest')):
-        raise RuntimeError(f'only tempest may be selected inside {release}')
+            or (binary.is_relative_to(release.resolve()) and binary != release.resolve() / 'fogbow')):
+        raise RuntimeError(f'only fogbow may be selected inside {release}')
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise RuntimeError(f'{variable}: executable is unavailable: {binary}')
     identity = {'binary': str(binary), 'sha256': binary_digest(binary)}
@@ -61,11 +61,11 @@ def frozen_binary(variable):
 
 
 def inherited_names():
-    selectors = {'TEMPEST_PERF_BINARY', 'TEMPEST_SHOTS_BINARY'}
-    prefixes = ('TEMPEST_PERF_', 'Malloc', 'DYLD_', 'MIMALLOC_', '_RJEM_')
+    selectors = {'FOGBOW_PERF_BINARY', 'FOGBOW_SHOTS_BINARY'}
+    prefixes = ('FOGBOW_PERF_', 'Malloc', 'DYLD_', 'MIMALLOC_', '_RJEM_')
     names = sorted(os.environ)
     forbidden = [name for name in names if name not in selectors
-                 and (name in {'TEMPEST_PROFILE', 'MALLOC_CONF'} or name.startswith(prefixes))]
+                 and (name in {'FOGBOW_PROFILE', 'MALLOC_CONF'} or name.startswith(prefixes))]
     if forbidden:
         raise RuntimeError('perturbing environment: ' + ', '.join(forbidden))
     return names
@@ -395,7 +395,7 @@ def run_pair(run_attempt, destination, stem, window, retry_allowed=True):
             destination.mkdir()
 
 
-PAUSE_LINE = re.compile(r'tempest-perf-pause(-sample)? point=([a-z-]+) pid=(\d+) '
+PAUSE_LINE = re.compile(r'fogbow-perf-pause(-sample)? point=([a-z-]+) pid=(\d+) '
                         r'rss_mb=([0-9.]+) at_ns=(\d+)')
 TOOL_OUTPUT_LIMIT = 5_000_000
 
@@ -490,8 +490,8 @@ class DiagnosticPauses:
         self.pending_lines = b''
 
     def settings(self):
-        return {'TEMPEST_PERF_GATE': str(self.gate),
-                'TEMPEST_PERF_PAUSE': ','.join(self.options.pause)}
+        return {'FOGBOW_PERF_GATE': str(self.gate),
+                'FOGBOW_PERF_PAUSE': ','.join(self.options.pause)}
 
     def release(self):
         self.waiting['released_ns'] = time.time_ns()
@@ -646,10 +646,10 @@ def process_limit(scenario, snippet=False):
 
 
 def language_readiness_delayed(stderr, trace):
-    state = re.search(r'^tempest-perf-language-readiness settled=(true|false) '
+    state = re.search(r'^fogbow-perf-language-readiness settled=(true|false) '
                       r'progress_seen=(true|false) progress_end=(true|false)$', stderr, re.M)
     if (state is None or state[3] != 'false'
-            or 'panicked at' in stderr or 'tempest-lsp-failed:' in stderr
+            or 'panicked at' in stderr or 'fogbow-lsp-failed:' in stderr
             or not trace.is_file()):
         return False
     pending_initialize = set()
@@ -680,9 +680,9 @@ def language_readiness_delayed(stderr, trace):
 
 
 def language_process_overhead(stderr, process_ms):
-    start = re.search(r'^tempest-perf-language-phase readiness/adoption begin at_ms=([0-9.]+)$',
+    start = re.search(r'^fogbow-perf-language-phase readiness/adoption begin at_ms=([0-9.]+)$',
                       stderr, re.M)
-    end = re.search(r'^tempest-perf-language-phase hover end at_ms=([0-9.]+)$', stderr, re.M)
+    end = re.search(r'^fogbow-perf-language-phase hover end at_ms=([0-9.]+)$', stderr, re.M)
     if start and end:
         return float(start[1]) + max(0, process_ms - float(end[1]))
     return None
@@ -690,7 +690,7 @@ def language_process_overhead(stderr, process_ms):
 
 def run(scenario, fixture, log, identity, file=None, memory=None,
         *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
-    with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
+    with tempfile.TemporaryDirectory(prefix='fogbow-perf-runtime-') as runtime:
         if scenario in {'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
             # Each workload writes its own fixture into a fresh project.
             folder = {'perf-todo-tree': 'todo-project', 'perf-code-vision': 'vision-project',
@@ -712,24 +712,24 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             fixture.mkdir()
             (fixture / 'notes.txt').write_text('Agent Chat workload\n')
         Path(runtime, 'trust.json').write_text('[]\n')
-        settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
-                    'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
+        settings = {'FOGBOW_SCENE': scenario, 'FOGBOW_MEASURE': '1',
+                    'FOGBOW_APPEARANCE': 'dark', 'TMPDIR': runtime,
                     'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
-                    'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
+                    'FOGBOW_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
         if file:
-            settings['TEMPEST_PERF_FILE'] = file
+            settings['FOGBOW_PERF_FILE'] = file
         if memory:
-            settings['TEMPEST_PERF_MEMORY_KIND'] = memory
+            settings['FOGBOW_PERF_MEMORY_KIND'] = memory
         if snippet:
-            settings['TEMPEST_PERF_COMPLETION_PHASE'] = 'snippet'
+            settings['FOGBOW_PERF_COMPLETION_PHASE'] = 'snippet'
         pauses = None
         if diagnostic:
-            settings['TEMPEST_PERF_DIAGNOSTIC'] = '1'
+            settings['FOGBOW_PERF_DIAGNOSTIC'] = '1'
             if diagnostic.pause:
                 pauses = DiagnosticPauses(diagnostic, runtime, log)
                 settings.update(pauses.settings())
             if diagnostic.profile:
-                settings['TEMPEST_PROFILE'] = '1'
+                settings['FOGBOW_PROFILE'] = '1'
         context = {**identity, 'label': log.parent.name, 'attempt': log.stem, 'expected_display': display,
                    'inherited_names': inherited_names(), 'settings': settings}
         machine_path = log.with_suffix('.machine.json')
@@ -738,8 +738,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             before = preflight(window, context, fresh_since)
             if display is not None:
                 check_display(display, before['display'])
-            settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
-            context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+            settings['FOGBOW_PROCESS_START_NS'] = str(time.time_ns())
+            context['process_start_ns'] = int(settings['FOGBOW_PROCESS_START_NS'])
             interruption = None
             with out_path.open('xb') as out, err_path.open('xb') as err:
                 process = subprocess.Popen([identity['binary'], str(fixture)],
@@ -771,7 +771,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                     stderr = err_path.read_text(errors='replace')
                     log.write_text(out_path.read_text(errors='replace') + stderr)
             if (process.returncode == 1 and 'panicked at' not in stderr
-                    and 'tempest-perf-failed: foreground lost before scripted input' in stderr.splitlines()):
+                    and 'fogbow-perf-failed: foreground lost before scripted input' in stderr.splitlines()):
                 raise Interrupted('focus')
             if scenario == 'perf-lsp':
                 context['language_process_overhead_ms'] = language_process_overhead(
@@ -779,7 +779,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 if process.returncode == 1 and language_readiness_delayed(
                         stderr, log.with_suffix('.lsp.jsonl')):
                     raise NotRun('server readiness', f'phase readiness/adoption: see {log}')
-            if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
+            if process.returncode or 'panicked at' in stderr or 'fogbow-perf-failed' in stderr:
                 raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
             if interruption is not None:
                 raise interruption
@@ -788,8 +788,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             postflight = context['postflight']
             if postflight['hid_at_ns'] - postflight['hid_idle_ns'] >= context['process_start_ns']:
                 raise Interrupted('hid')
-            lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
-                     if line.startswith('tempest-measure-json ')]
+            lines = [line.removeprefix('fogbow-measure-json ') for line in stderr.splitlines()
+                     if line.startswith('fogbow-measure-json ')]
             if len(lines) != 1:
                 raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
             value = json.loads(lines[0])
@@ -808,7 +808,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             if scenario == 'perf-navigation-dropdown':
                 navigation_dropdown_readings(value)
             if scenario == 'perf-frameworks':
-                prefix = 'tempest-perf-frameworks-json '
+                prefix = 'fogbow-perf-frameworks-json '
                 workload = [line.removeprefix(prefix) for line in stderr.splitlines()
                             if line.startswith(prefix)]
                 if len(workload) != 1:
@@ -816,7 +816,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 value['frameworks'] = json.loads(workload[0])
                 frameworks_readings(value)
             if scenario == 'perf-python-typing':
-                prefix = 'tempest-perf-python-typing-json '
+                prefix = 'fogbow-perf-python-typing-json '
                 workload = [line.removeprefix(prefix) for line in stderr.splitlines()
                             if line.startswith(prefix)]
                 if len(workload) != 1:
@@ -824,7 +824,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 value['python_typing'] = json.loads(workload[0])
                 python_typing_readings(value)
             if scenario == 'perf-rust':
-                prefix = 'tempest-perf-rust-json '
+                prefix = 'fogbow-perf-rust-json '
                 workload = [line.removeprefix(prefix) for line in stderr.splitlines()
                             if line.startswith(prefix)]
                 if len(workload) != 1:
@@ -2149,8 +2149,8 @@ def run_snippet_invocation(destination, identity, window, display):
         status, exit_status = str(error), 2
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
         lines = str(error).splitlines()
-        reason = next((line.removeprefix('tempest-perf-failed: ') for line in lines
-                       if line.startswith('tempest-perf-failed: ')), lines[0] if lines else type(error).__name__)
+        reason = next((line.removeprefix('fogbow-perf-failed: ') for line in lines
+                       if line.startswith('fogbow-perf-failed: ')), lines[0] if lines else type(error).__name__)
         status, exit_status = f'FAILED ({reason})', 1
     try:
         artifact.write_text(json.dumps({**identity, 'label': label, 'record': record,
@@ -2401,7 +2401,7 @@ def main():
     table_path = destination.parent / f'{label}.txt'
     try:
         inherited_names()
-        with frozen_binary('TEMPEST_PERF_BINARY') as identity, \
+        with frozen_binary('FOGBOW_PERF_BINARY') as identity, \
                 Window(options.window or label, options.budget_min or 60) as window:
             helper = ensure_monitor()
             smoke = helper.with_name('perf-window-state-smoke.json')

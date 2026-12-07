@@ -1,10 +1,10 @@
 # Process runner and PTY core
 
-The gpui-free `tempest-process` crate shares process execution across formatting,
+The gpui-free `fogbow-process` crate shares process execution across formatting,
 Git and project scripts. `Spec` carries the executable, arguments, working
 directory and changes to the inherited environment. `find_executable` resolves an
 executable from a supplied PATH. The formatter keeps its own tool discovery.
-[Public exports](../crates/tempest-process/src/lib.rs)
+[Public exports](../crates/fogbow-process/src/lib.rs)
 
 ## Blocking commands
 
@@ -15,7 +15,7 @@ process group on failure. `Termination::Graceful` sends SIGTERM, waits two
 seconds and then sends SIGKILL when the deadline or output limit stops a running
 command. On normal exit, the runner cleans up the process group before reaping
 the leader so descendants holding pipes cannot keep it waiting.
-[Blocking runner](../crates/tempest-process/src/collect.rs)
+[Blocking runner](../crates/fogbow-process/src/collect.rs)
 
 ## Streaming commands
 
@@ -31,7 +31,7 @@ runner cleans up the group when the leader exits.
 and a background grace period of up to two seconds before SIGKILL. The grace
 ends as soon as the leader exits, when the runner sends SIGKILL to the group
 even if a descendant is still handling SIGTERM. Repeated requests after
-termination starts or the child exits have no effect. [Streaming runner](../crates/tempest-process/src/stream.rs)
+termination starts or the child exits have no effect. [Streaming runner](../crates/fogbow-process/src/stream.rs)
 
 ## Terminal sessions
 
@@ -67,9 +67,9 @@ when they stop. A helper in the shell's session joins the foreground group
 and holds its identity through the two-second grace period, including when a
 pipeline's group leader has already exited. The helper escalates against its
 own group, and the waiter reserves the shell group ID through its escalation.
-Calling kill after exit has no effect. [PTY implementation](../crates/tempest-process/src/pty.rs)
+Calling kill after exit has no effect. [PTY implementation](../crates/fogbow-process/src/pty.rs)
 
-The terminal core is trust-agnostic. In an untrusted folder, Tempest starts
+The terminal core is trust-agnostic. In an untrusted folder, Fogbow starts
 a shell only on explicit open and shows an **Untrusted folder · shell only**
 notice. The shell runs your own startup files in that folder before you can
 read the notice. Startup files and prompt hooks can execute project

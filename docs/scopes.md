@@ -51,7 +51,7 @@ scope also includes.
 
 ## Project configuration
 
-Tempest stores user scopes in `.tempest/scopes.json` at the project root, as
+Fogbow stores user scopes in `.fogbow/scopes.json` at the project root, as
 JSON with comments and trailing commas allowed. Each entry in the `scopes`
 array has a `name` and a `pattern`. Names must be nonempty, unique and distinct
 from the built-in names. Folder trust is unnecessary for reading or editing a
@@ -67,8 +67,8 @@ reload if the file changed on disk during editing.
 ```
 
 Commit the file to share every scope in it with your project. To keep your
-scopes uncommitted, add `/.tempest/scopes.json` to the project root's `.gitignore`
-before tracking the scopes file. Saving that file in Tempest reloads the scopes.
+scopes uncommitted, add `/.fogbow/scopes.json` to the project root's `.gitignore`
+before tracking the scopes file. Saving that file in Fogbow reloads the scopes.
 External edits to the ignored file are picked up on the next project rescan or
 when you reopen the project.
 

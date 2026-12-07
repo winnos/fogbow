@@ -13,7 +13,7 @@ import time
 from perf import frozen_binary, inherited_names
 
 ROOT = Path(__file__).resolve().parent.parent
-READY = re.compile(r'^tempest-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
+READY = re.compile(r'^fogbow-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
 
 
 def scene_project(scene, directory):
@@ -21,7 +21,7 @@ def scene_project(scene, directory):
         return None
     if scene == 'quality-prettier-live':
         # Mirror sigterm_reaps_a_running_prettier_process_group in
-        # crates/tempest/tests/native-scenes.rs, which builds this fixture in Rust.
+        # crates/fogbow/tests/native-scenes.rs, which builds this fixture in Rust.
         project = directory / 'prettier-project'
         bin_dir = project / 'node_modules/.bin'
         bin_dir.mkdir(parents=True)
@@ -141,20 +141,20 @@ def capture(destination, scene, appearance, identity, inherited):
     log_path = destination / f'{scene}-{appearance}.log'
     shot_path = destination / f'{scene}-{appearance}.png'
     bounds_path = shot_path.with_suffix('.capture.json')
-    base = Path('/tmp/tempest-check')
+    base = Path('/tmp/fogbow-check')
     base.mkdir(parents=True, exist_ok=True)
     # Apple's Swift driver traps when TMPDIR itself contains Vietnamese letters.
     # Keep the fixture path adversarial and the separately cleaned runtime ASCII.
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir=base) as directory, \
-            tempfile.TemporaryDirectory(prefix='tempest-runtime-', dir=base) as runtime_directory:
+            tempfile.TemporaryDirectory(prefix='fogbow-runtime-', dir=base) as runtime_directory:
         args = [identity['binary']]
         fixture = scene_project(scene, Path(directory))
         if fixture is not None:
             args.append(str(fixture))
-        settings = {'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
+        settings = {'FOGBOW_SCENE': scene, 'FOGBOW_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
         if scene.startswith('completion-') or scene == 'snippet-session':
             protocol_path = destination / f'{scene}-{appearance}.lsp.jsonl'
-            settings['TEMPEST_LSP_LOG'] = str(protocol_path)
+            settings['FOGBOW_LSP_LOG'] = str(protocol_path)
         if scene in ('status-not-found', 'structure-no-server'):
             settings['PATH'] = '/usr/bin:/bin'
         if scene.startswith('rust-'):
@@ -214,8 +214,8 @@ def main():
     destination = ROOT / 'target/shots' / sys.argv[1]
     destination.mkdir(parents=True)
     inherited = inherited_names()
-    with frozen_binary('TEMPEST_SHOTS_BINARY') as identity:
-        available = subprocess.check_output([identity['binary'], '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'TEMPEST_SCENE'}, text=True).splitlines()
+    with frozen_binary('FOGBOW_SHOTS_BINARY') as identity:
+        available = subprocess.check_output([identity['binary'], '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'FOGBOW_SCENE'}, text=True).splitlines()
         scenes = sys.argv[2:] or [scene for scene in available
                                   if not scene.startswith('perf-') and scene != 'rust-server-live']
         for scene in scenes:

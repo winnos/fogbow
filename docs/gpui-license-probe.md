@@ -1,5 +1,7 @@
 # Dependency license probe
 
+Fogbow was formerly named Tempest.
+
 Historical result from the first dispatch. For the approved narrow policy and
 the subsequent native-platform rejection, see
 [the resumed probe](gpui-platform-license-probe.md).

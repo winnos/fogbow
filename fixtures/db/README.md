@@ -1,6 +1,6 @@
 # Database test fixture
 
-`sample.sql` seeds a temporary SQLite file for the `tempest-db` integration
+`sample.sql` seeds a temporary SQLite file for the `fogbow-db` integration
 tests. It contains invented catalog records, primary and foreign keys,
 unique and non-unique indexes, a view, binary values, and a nullable text
 column with both NULL and empty string values.

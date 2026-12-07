@@ -1,0 +1,24 @@
+[package]
+name = "fogbow-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-process = { path = "../fogbow-process" }
+fogbow-project = { path = "../fogbow-project" }
+tokio = { workspace = true, features = ["net"] }
+hyper = { workspace = true, features = ["server"] }
+http-body-util.workspace = true
+hyper-util.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

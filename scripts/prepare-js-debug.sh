@@ -5,10 +5,11 @@ version=v1.140.1
 sha256=c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf
 archive_name=js-debug-dap-$version.tar.gz
 url="https://github.com/microsoft/vscode-js-debug/releases/download/$version/$archive_name"
-destination="${XDG_CACHE_HOME:-$HOME/Library/Caches}/tempest/js-debug-$version"
+destination="${XDG_CACHE_HOME:-$HOME/Library/Caches}/fogbow/js-debug-$version"
 adapter="$destination/js-debug"
 
 if [ ! -f "$adapter/src/dapDebugServer.js" ]; then
+    printf '%s\n' 'Open Fogbow once to import data from the former app before installing js-debug.' >&2
     parent=$(dirname "$destination")
     mkdir -p "$parent"
     stage=$(mktemp -d "$parent/.js-debug.XXXXXX")
@@ -30,4 +31,4 @@ if [ ! -f "$adapter/src/dapDebugServer.js" ]; then
 fi
 
 quoted_adapter=$(printf '%s' "$adapter" | sed 's/[\\"$`]/\\&/g')
-printf 'export TEMPEST_JS_DEBUG="%s"\n' "$quoted_adapter"
+printf 'export FOGBOW_JS_DEBUG="%s"\n' "$quoted_adapter"

@@ -1,5 +1,7 @@
 # Native menu tooltip probe
 
+Fogbow was formerly named Tempest.
+
 Checked on 2026-11-18 against gpui-pre and gpui-pre-macos 0.3.12 from the
 unmodified Apache-2.0 crates.io sources. This is a STOP-15(c) finding for SP1,
 not a completed window spike. No editor, text or LSP code from Zed was used.

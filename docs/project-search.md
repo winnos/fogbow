@@ -20,7 +20,7 @@ A `FileReplaceResult` gives the `ReplaceOutcome` for each selection in request o
 
 Files with invalid UTF-8 are searched with lossy decoding and marked read-only. Applying a replacement to such a file returns a read-only result.
 
-See the public exports in [tempest-project](../crates/tempest-project/src/lib.rs).
+See the public exports in [fogbow-project](../crates/fogbow-project/src/lib.rs).
 
 ## Limits
 

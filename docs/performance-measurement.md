@@ -1,6 +1,6 @@
 # Native performance measurements
 
-Build `cargo build --release -p tempest`, then run
+Build `cargo build --release -p fogbow`, then run
 `scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist perf-large-untracked perf-power-save perf-git-log]`. The TypeScript workloads require the pinned,
 clean TypeScript fixture. The runner records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
@@ -10,8 +10,8 @@ twice, reports the second run, and preserves both raw logs under
 A missed limit exits nonzero. Targets are approved data in
 `scripts/perf-targets.txt`; do not adjust them to make a run pass.
 
-Both native runners default to `target/release/tempest`. Set
-`TEMPEST_PERF_BINARY` for performance runs or `TEMPEST_SHOTS_BINARY` for window
+Both native runners default to `target/release/fogbow`. Set
+`FOGBOW_PERF_BINARY` for performance runs or `FOGBOW_SHOTS_BINARY` for window
 captures to select a frozen executable. Other files under `target/release/`
 are refused. The runner verifies the executable's SHA-256 before and after the
 set and records its resolved path and digest in the comparator header or the
@@ -20,8 +20,8 @@ retain the raw attempt streams and a `<label>.failed.txt` with the reason a
 table could not be emitted.
 
 The runners record inherited variable names and the values they supply to the
-child. Clear inherited `TEMPEST_PERF_*` variables other than the binary
-selector, `TEMPEST_PROFILE`, `Malloc*`, `DYLD_*`, `MIMALLOC_*`,
+child. Clear inherited `FOGBOW_PERF_*` variables other than the binary
+selector, `FOGBOW_PROFILE`, `Malloc*`, `DYLD_*`, `MIMALLOC_*`,
 `MALLOC_CONF`, and `_RJEM_*` before using either runner.
 
 ## Native run guard
@@ -50,7 +50,7 @@ monitor stream (EOF) always invalidates an attempt. The runner terminates its
 process group, preserves the output, and retries the entire warm/read pair
 under a new label after a fresh idle period, within the window.
 
-The runner launches the executable directly as a child process. Tempest's
+The runner launches the executable directly as a child process. Fogbow's
 normal activation call takes focus from an already frontmost app such as
 Chrome. The harness uses neither a LaunchServices launch wrapper nor
 measurement-only activation.
@@ -103,15 +103,15 @@ the tool, and the drift from the mark. Inspect mode runs `vmmap -summary`,
 at 5 MB. A tool error keeps its output and makes the sample
 `NOT RUN (tool)`.
 
-`TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
+`FOGBOW_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 Coarse shell/startup spans include wall and thread CPU time. For detailed tree
-row construction, layout and label spans, also set `TEMPEST_PROFILE=1`.
+row construction, layout and label spans, also set `FOGBOW_PROFILE=1`.
 Detailed tracing is for diagnosis: it allocates a record per span and must be
 unset for ordinary comparison batches. Both modes use the same submitted-frame
 endpoint, scenarios, targets and missed-tick denominator; no timing is subtracted.
 The runner supplies its process-spawn timestamp through
-`TEMPEST_PROCESS_START_NS`; the app converts the initial wall-clock offset once
+`FOGBOW_PROCESS_START_NS`; the app converts the initial wall-clock offset once
 and then uses a monotonic clock. Direct launches without this variable start
 at main entry and are not process-start gate readings.
 
@@ -356,8 +356,8 @@ frames and navigation add no block-1 samples. Block 2 prints `n/a` because the
 pin has no public frame-presented hook. Scripted scroll scenarios do not type;
 their keystroke row says `pending user run` rather than `not built yet`.
 
-`cargo run --release -p tempest --example input-measurement` is a native functional
-check. With `TEMPEST_MEASURE=1`, twenty framework-dispatched keys and one native-only
+`cargo run --release -p fogbow --example input-measurement` is a native functional
+check. With `FOGBOW_MEASURE=1`, twenty framework-dispatched keys and one native-only
 text callback must produce 21 submitted samples and all eight blocks. Unset must
 produce no blocks. These synthetic functional readings are not the physical-key
 benchmark; use a fresh sample copy for real typing in `perf/typescript.js`, and
@@ -391,7 +391,7 @@ The `completion_phases` JSON array keeps two independent phases:
 | 2 | At least 100 strokes; wait for each result before the next stroke; key to submission of the frame painting that exact query revision's ranked view, with a 1 s deadline per stroke | `completion_filter_p95` ≤ 50 ms |
 
 After parsing the gated readings, the runner starts a separate
-`perf-completion` process with `TEMPEST_PERF_COMPLETION_PHASE=snippet` and a
+`perf-completion` process with `FOGBOW_PERF_COMPLETION_PHASE=snippet` and a
 120 s watchdog. The seed is the prefix `setCachedTyp` at line 1481 of the
 pinned `checker.ts`. The real server resolves `setCachedType` to a snippet
 with two parameter placeholders and a final stop. The driver inserts 100
@@ -472,7 +472,7 @@ dispatches 100 alternating text and Backspace keystrokes at a visible pin at
 least 20 buffer rows from every fold anchor. Each sample ends at the submission
 that paints that document, revision and folded viewport. The final fold count
 must match the initial typing count and the map-build counter must stay at zero.
-The release probes run under `TEMPEST_MEASURE=1`. An invalid viewport, missing
+The release probes run under `FOGBOW_MEASURE=1`. An invalid viewport, missing
 samples, driver error or incomplete shutdown dump fails the run.
 
 The comparator reads the dedicated `fold` data in the shutdown dump.
@@ -482,7 +482,7 @@ exceeds 10 ms, stop that measurement checkpoint and report the reading for
 investigation. The comparator exit status follows the existing target table.
 
 The workload-validity smoke is one guarded invocation of
-`TEMPEST_SCENE=perf-fold TEMPEST_MEASURE=1` against the pinned fixture.
+`FOGBOW_SCENE=perf-fold FOGBOW_MEASURE=1` against the pinned fixture.
 Its result is the oracle verdict, normal exit, and complete dump.
 Take the informational comparator reading after the integration merge.
 
@@ -561,7 +561,7 @@ The busy-scroll case still missed its limits in A/C, so PT5 remains open.
 
 Tree draw spikes included 24.798 ms wall/2.312 ms thread CPU (A) and
 39.374/3.421 (C); B's huge-file spike was 36.223/3.585. This separates much of
-the wall delay from Tempest CPU work without proving a specific scheduler or
+the wall delay from Fogbow CPU work without proving a specific scheduler or
 native wait cause. C also missed the loading-input maximum at 60.028 ms.
 
 After tab close, RSS remained +145–150 MB over idle. An expanded-tree control
@@ -674,7 +674,7 @@ completed tree/file cases; they exclude busy scrolling.
 
 | Uncompleted scenario / input evidence | Status |
 |---|---|
-| `perf-busy`, including busy scroll, definition overlap and server-memory readings | **NOT RUN to completion** — first attempt interrupted: `tempest-perf-failed: foreground lost before scripted input` while the user was active; HID idle 0.065 s. Attempt preserved. |
+| `perf-busy`, including busy scroll, definition overlap and server-memory readings | **NOT RUN to completion** — first attempt interrupted: `fogbow-perf-failed: foreground lost before scripted input` while the user was active; HID idle 0.065 s. Attempt preserved. |
 | `perf-palette`: palette and quick-open submitted-key phases, result phase, their p95 rows and sample counts | **NOT RUN** — skipped after the foreground interruption while the user was active. No picker measurements are inferred. |
 | Physical-key readings, including the non-default font-size run | pending-user |
 
@@ -702,7 +702,7 @@ runs on this 60 Hz display cannot establish formal target acceptance.
 Release source: `c92387c5bebafbc1bbc276a03d08de0bd912eb19`. Frozen binary
 identity for this evidence set, SHA-256:
 `9f1c706cd077f61b4db16c30b78d2ceefc61cc7a509c31b0dc13246abc5ee3c6`.
-The same unchanged `target/release/tempest` produced the PR-3 screenshots and
+The same unchanged `target/release/fogbow` produced the PR-3 screenshots and
 the informational caret run below. Native scripts built no application binary.
 Its hash was checked before and after the native work. The evidence and display
 inventory are preserved under
@@ -802,7 +802,7 @@ changed. Functional readings on this display cannot establish formal acceptance
 under the controlled protocol above, so no native performance batch was launched.
 
 Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the three
-find-bar fixes after the screenshot-scene item. Frozen `target/release/tempest`
+find-bar fixes after the screenshot-scene item. Frozen `target/release/fogbow`
 SHA-256:
 `5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
 The same unchanged binary produced the ten PR-4 screenshots. Its hash was
@@ -920,7 +920,7 @@ batch was launched**. All slots below are `NOT RUN` for that reason, as allowed
 by the accepted evidence plan. Manual performance remains deferred to the user's
 final M2 review under the standing autonomous-checkpoint directive.
 
-Release code source: `66f5a95`. Frozen `target/release/tempest` SHA-256, recorded
+Release code source: `66f5a95`. Frozen `target/release/fogbow` SHA-256, recorded
 before the first native capture and rechecked afterward and at each perf slot:
 `b2a33188ccea4735740744003e2e061f38bc9c9b02ea801d5404a43f212d00f3`.
 Documentation-only commits do not change this binary. No frozen binary under
@@ -1059,7 +1059,7 @@ system_profiler does not report a fixed refresh for the main Retina display.
 No display configuration was changed and no perf driver was launched.
 
 Release built at source `9f0717e286ce5777051b6d9285cfba7718d50372` and held
-fixed at `target/release/tempest`, SHA-256 recorded before any measurement slot:
+fixed at `target/release/fogbow`, SHA-256 recorded before any measurement slot:
 `e518ec6250f638f2baa2d6bb6e5375709bffe69f9e52a050651009e01502cf8a`.
 The same hash was checked at each slot. This is also the byte-identical release
 used for the untouched 2× visual originals. Documentation-only commits do not
@@ -1277,7 +1277,7 @@ pixel dimensions.
 ## PR-7 folding performance record
 
 The post-merge release used for the folding captures was built at
-`db721a3`. The frozen `target/release/tempest` SHA-256 was recorded before
+`db721a3`. The frozen `target/release/fogbow` SHA-256 was recorded before
 the measurement slots.
 
 ```text

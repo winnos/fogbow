@@ -16,9 +16,9 @@ The basedpyright wheel resolved `nodejs-wheel-binaries` 24.19.0 (MIT) for this
 run. The fixture used CPython 3.12.11 and uv 0.8.9.
 
 ```sh
-cargo test --offline -p tempest-syntax --test grammar-compatibility -- --nocapture
-cargo test --offline -p tempest-lsp --test python-live -- --ignored --nocapture
-cargo test --offline -p tempest-dap --test debugpy-live -- --ignored --nocapture
+cargo test --offline -p fogbow-syntax --test grammar-compatibility -- --nocapture
+cargo test --offline -p fogbow-lsp --test python-live -- --ignored --nocapture
+cargo test --offline -p fogbow-dap --test debugpy-live -- --ignored --nocapture
 (cd fixtures/python-live && uv run --offline --no-sync -m app)
 (cd fixtures/python-live && uv run --offline --no-sync app.py)
 ```
@@ -106,8 +106,8 @@ disconnect-free shutdown.
 
 ```text
   -m, --module
-Hello, Tempest!
-Hello, Tempest!
+Hello, Fogbow!
+Hello, Fogbow!
 ```
 
 `uv run --offline --no-sync -m app` and `uv run --offline --no-sync app.py`
@@ -115,17 +115,17 @@ both exited 0.
 
 ### P17 pytest
 
-pytest 8.4.1 loaded the staged Tempest reporter with `-p` and
+pytest 8.4.1 loaded the staged Fogbow reporter with `-p` and
 `PYTHONPATH`. Its framed records and JSON report carried canonical file
 paths, parameter IDs, outcomes, durations, source lines and failure text.
-The probe used a `pytest.ini` above the Tempest project and ran both
+The probe used a `pytest.ini` above the Fogbow project and ran both
 cases. From a symlink to the project, the absolute node ID selected only
 the case whose bracketed ID contained spaces and `::`. The selected case
 failed as expected. The pinned version used the reporter's original hooks.
 
 ### P19 debugpy bridge
 
-The pinned adapter accepted the launch-first DAP sequence through Tempest's
+The pinned adapter accepted the launch-first DAP sequence through Fogbow's
 staged Unix socket bridge and stopped at the initial breakpoint. The launch
 used a private adapter working directory even when the project contained a
 `json.py` file. Disconnect and forced teardown removed the bridge, adapter,

@@ -1,6 +1,6 @@
 # npm version hints
 
-`tempest-npm` reads `dependencies`, `devDependencies`, `peerDependencies`
+`fogbow-npm` reads `dependencies`, `devDependencies`, `peerDependencies`
 and `optionalDependencies` in `package.json`. It reports the registry's
 `latest` tag, the highest version matching a declared range or the version
 for a declared tag, and the installed version when present.
@@ -10,7 +10,7 @@ only if it equals the version recorded for that tag in cached metadata.
 The match is unknown (`satisfies: None`) when the tag version is unavailable.
 An `npm:` alias looks up its target in the registry and checks installation
 under the declared dependency key. Non-registry specs such as workspace,
-file and Git dependencies are handled locally. [Public exports](../crates/tempest-npm/src/lib.rs)
+file and Git dependencies are handled locally. [Public exports](../crates/fogbow-npm/src/lib.rs)
 
 ## Network policy
 
@@ -29,7 +29,7 @@ The core sets up to four application headers.
 | Header | Value |
 |---|---|
 | `Accept` | `application/vnd.npm.install-v1+json` |
-| `User-Agent` | `tempest` |
+| `User-Agent` | `fogbow` |
 | `If-None-Match` | Cached ETag when available and the request has the original scheme and authority |
 | `Authorization` | `Bearer <token>` only under the credential rules below |
 
@@ -38,7 +38,7 @@ The production transport honors ureq's system proxy environment, including
 uses rustls with the ring provider and the system root store. The connect
 timeout is 5 seconds and the total timeout is 10 seconds per exchange. A
 response body can contain up to 32 MiB after decoding.
-[Registry requests](../crates/tempest-npm/src/registry.rs) · [Transport](../crates/tempest-npm/src/ureq_transport.rs)
+[Registry requests](../crates/fogbow-npm/src/registry.rs) · [Transport](../crates/fogbow-npm/src/ureq_transport.rs)
 
 The exact `ureq =3.5.1` pin guards use of the `rustls-no-provider` feature and
 `unversioned_rustls_crypto_provider` API. Re-check both names when updating ureq.
@@ -55,7 +55,7 @@ project root to the manifest. The reader supports `registry`,
 caller's environment lookup. A scoped registry takes precedence for its
 packages. Any effective registry other than the default is marked private
 and disables upgrade fixes. Version hints remain available.
-[npmrc reader](../crates/tempest-npm/src/npmrc.rs)
+[npmrc reader](../crates/fogbow-npm/src/npmrc.rs)
 
 1. A bearer token is attached only over HTTPS when its `//host/path/` key
    matches the destination authority and path prefix. The longest matching
@@ -76,7 +76,7 @@ and disables upgrade fixes. Version hints remain available.
 ## Cache and offline behavior
 
 `Options::cache_dir` supplies the cache path. The intended macOS location is
-`~/Library/Caches/Tempest/npm-registry/v1/`. On Unix, the core creates the
+`~/Library/Caches/Fogbow/npm-registry/v1/`. On Unix, the core creates the
 cache directory with mode `0700`. Inside it, a registry bucket uses the first
 16 hex digits of the SHA-256 hash of its registry URL. The entry filename is
 the package name with a scoped slash encoded as `%2f`, followed by `.json`.
@@ -87,7 +87,7 @@ Online, an entry is `Fresh` for one hour. Older entries can be served as
 the existing versions. With networking off or a transport failure, cached
 versions of any age are returned as `Offline` with their timestamp. A cache
 miss in those cases is `Missing`. Registry responses such as HTTP 404 or
-401/403 can report `Unavailable`. [Cache implementation](../crates/tempest-npm/src/cache.rs)
+401/403 can report `Unavailable`. [Cache implementation](../crates/fogbow-npm/src/cache.rs)
 
 A failed refresh can be retried on a later hint request. The delay starts
 at one minute and doubles after each consecutive failure, up to one hour.
@@ -96,12 +96,12 @@ the effective bearer token for the registry URL allows an immediate retry.
 
 ## Offline sources
 
-Live-buffer hints use the Tempest cache first, then npm's read-only
+Live-buffer hints use the Fogbow cache first, then npm's read-only
 `_cacache`. npm's cache location comes from `npm_config_cache`, the user
-npmrc's `cache` setting or `~/.npm`. Tempest validates the npm index and
+npmrc's `cache` setting or `~/.npm`. Fogbow validates the npm index and
 content hashes, reads at most 32 MiB per entry and reuses parsed packument
 summaries until the index changes. An unrecognized layout is a cache miss.
-When `node_modules` has no version for the dependency, Tempest can show the
+When `node_modules` has no version for the dependency, Fogbow can show the
 version recorded by the nearest npm lockfile. The lockfile supplies the
 installed field, while the two metadata caches supply latest and compatible.
 
@@ -137,7 +137,7 @@ the Command Palette. The confirmation explains that the project's package
 manager contacts the configured registry. Choose **Run** to check the open
 `package.json` or the project root. The action works in Power Save Mode.
 
-Tempest caches direct advisories from the last successful check. For flagged
+Fogbow caches direct advisories from the last successful check. For flagged
 dependencies, the hover can show the highest cached stable upgrade outside
 the reported advisory ranges, with the qualifier “no advisories in the last
 check” and the check date. If the candidate differs from the latest version

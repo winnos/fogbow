@@ -707,29 +707,29 @@ class FrozenBinaryTests(unittest.TestCase):
         self.enterContext(patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()))
 
     def test_default_binary_is_the_release_build(self):
-        release = self.root / 'target/release/tempest'
+        release = self.root / 'target/release/fogbow'
         release.parent.mkdir(parents=True)
         release.write_bytes(b'release executable fixture')
         release.chmod(0o700)
-        with perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+        with perf.frozen_binary('FOGBOW_PERF_BINARY') as identity:
             self.assertEqual(identity['binary'], str(release.resolve()))
         other = release.with_name('other')
         other.symlink_to(release)
-        self.env['TEMPEST_PERF_BINARY'] = str(other)
-        with self.assertRaisesRegex(RuntimeError, 'only tempest'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+        self.env['FOGBOW_PERF_BINARY'] = str(other)
+        with self.assertRaisesRegex(RuntimeError, 'only fogbow'), perf.frozen_binary('FOGBOW_PERF_BINARY'):
             pass
 
     def test_selected_binary_is_launched_and_hashed(self):
         import hashlib
 
-        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        self.env['FOGBOW_PERF_BINARY'] = '/bin/sh'
         script = self.root / 'scenario.sh'
         script.write_text("""printf 'launched\n'
-printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"window_display_ids":[5]}' >&2
+printf '%s\n' 'fogbow-measure-json {"submission_errors":[],"refresh_ms":10,"window_display_ids":[5]}' >&2
 """)
         log = self.root / 'scenario.log'
         with self.patch.object(perf, 'command', return_value='snapshot'), \
-                perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+                perf.frozen_binary('FOGBOW_PERF_BINARY') as identity:
             perf.run('perf-tree', script, log, identity, display=self.display)
         self.assertEqual(log.with_suffix('.stdout').read_text(), 'launched\n')
         self.assertEqual(identity['sha256'], hashlib.sha256(Path('/bin/sh').read_bytes()).hexdigest())
@@ -752,7 +752,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                 self.before.return_value = {**self.state, 'display': before}
                 self.after.return_value = {**self.state, 'display': after}
                 sample = {'submission_errors': [], 'refresh_ms': refresh, 'window_display_ids': ids}
-                script.write_text(f"printf '%s\\n' 'tempest-measure-json {json.dumps(sample)}' >&2\n")
+                script.write_text(f"printf '%s\\n' 'fogbow-measure-json {json.dumps(sample)}' >&2\n")
                 log = self.root / f'{name}.log'
                 if name == 'matching':
                     record = perf.run('perf-tree', script, log, identity, display=self.display)
@@ -764,20 +764,20 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                     self.assertIn('INVALID (display)', log.with_suffix('.machine.json').read_text())
 
     def test_table_header_names_the_binary_hash(self):
-        header = perf.table_header('Display', 100, {'binary': '/frozen/tempest', 'sha256': 'abc123'})
-        self.assertIn('binary=/frozen/tempest; sha256=abc123', header)
+        header = perf.table_header('Display', 100, {'binary': '/frozen/fogbow', 'sha256': 'abc123'})
+        self.assertIn('binary=/frozen/fogbow; sha256=abc123', header)
 
     def test_a_missing_selected_binary_is_an_error(self):
-        self.env['TEMPEST_PERF_BINARY'] = str(self.root / 'absent')
-        with self.assertRaisesRegex(RuntimeError, 'executable is unavailable'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+        self.env['FOGBOW_PERF_BINARY'] = str(self.root / 'absent')
+        with self.assertRaisesRegex(RuntimeError, 'executable is unavailable'), perf.frozen_binary('FOGBOW_PERF_BINARY'):
             pass
 
     def test_a_changed_binary_during_a_set_is_an_error(self):
         selected = self.root / 'selected'
         selected.write_bytes(b'initial')
         selected.chmod(0o700)
-        self.env['TEMPEST_PERF_BINARY'] = str(selected)
-        with self.assertRaisesRegex(RuntimeError, 'binary changed'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+        self.env['FOGBOW_PERF_BINARY'] = str(selected)
+        with self.assertRaisesRegex(RuntimeError, 'binary changed'), perf.frozen_binary('FOGBOW_PERF_BINARY'):
             selected.write_bytes(b'changed')
 
     def test_a_perturbing_environment_variable_refuses_the_run(self):
@@ -792,7 +792,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
     def test_a_failed_attempt_keeps_its_output_and_reason(self):
         import sys
 
-        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        self.env['FOGBOW_PERF_BINARY'] = '/bin/sh'
         script = self.root / 'fail.sh'
         script.write_text("printf 'stdout\n'; printf 'stderr\n' >&2; exit 3\n")
         with self.patch.object(sys, 'argv', ['perf.py', 'failed']), \
@@ -816,7 +816,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         with self.patch.dict(sys.modules, {'perf': perf}):
             import shots
         self.assertEqual(shots.scene_capture_size('settings-debugger-small'), (640, 320))
-        self.env['TEMPEST_SHOTS_BINARY'] = '/bin/sh'
+        self.env['FOGBOW_SHOTS_BINARY'] = '/bin/sh'
         fixture = self.root / 'fixtures/ts-sample'
         fixture.mkdir(parents=True)
         (fixture / 'a.ts').touch()
@@ -847,8 +847,8 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         def start(args, **options):
             nonlocal scene, appearance, project
             self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
-            scene = options['env']['TEMPEST_SCENE']
-            appearance = options['env']['TEMPEST_APPEARANCE']
+            scene = options['env']['FOGBOW_SCENE']
+            appearance = options['env']['FOGBOW_APPEARANCE']
             project = None
             if scene.startswith('welcome'):
                 self.assertEqual(len(args), 1)
@@ -856,7 +856,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                 self.assertEqual(len(args), 2)
                 project = Path(args[1])
                 self.assertTrue(project.is_dir())
-            options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
+            options['stderr'].write(b'fogbow-scene-ready pid=42 window=7 scale=2\n')
             options['stderr'].flush()
             return process
 
@@ -918,7 +918,7 @@ class GuardTests(unittest.TestCase):
     def test_scene_quit_hold_covers_monitor_interval(self):
         import re
 
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         hold = re.search(
             r'^const MONITOR_QUIT_HOLD: Duration = Duration::from_millis\((\d+)\);$',
             driver, re.MULTILINE,
@@ -930,21 +930,21 @@ class GuardTests(unittest.TestCase):
                          'the scene must hold for the monitor right before it quits')
 
     def test_main_thread_runs_at_user_interactive_qos_first(self):
-        main = (perf.ROOT / 'crates/tempest/src/main.rs').read_text()
-        self.assertRegex(main, r'\nfn main\(\) \{\n\s*tempest_project::set_current_thread_user_interactive_qos\(\);\n',
+        main = (perf.ROOT / 'crates/fogbow/src/main.rs').read_text()
+        self.assertRegex(main, r'\nfn main\(\) \{\n\s*fogbow_project::set_current_thread_user_interactive_qos\(\);\n',
                          'main must raise its thread QoS before anything else runs')
 
     def test_driver_disables_code_vision_through_the_scene_predicate(self):
         import re
 
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         start = re.search(r'\npub fn start\(scene: &\'static str.*?\n\}\n', driver, re.DOTALL)
         self.assertIsNotNone(start, 'perf driver must define start')
         self.assertRegex(start[0], r'if code_vision_off_for\(scene\) \{\s*'
                                    r'view\.update\(cx, \|view, _\| view\.disable_code_vision_for_driver\(\)\);\s*\}')
 
     def test_memory_scenario_settles_language_sync_before_closing_tabs(self):
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         self.assertRegex(driver, r'(?s)if large \{\s*while !cx\s*'
                                  r'\.update\(\|_, cx\| view\.read\(cx\)\.language_server_documents_synced\(\)\)'
                                  r'.*?fail\("LSP document sync before closing memory-scenario tabs"\);'
@@ -952,13 +952,13 @@ class GuardTests(unittest.TestCase):
                                  r'for id in view\.open_document_ids\(\) \{\s*view\.close_document\(id, cx\);')
 
     def test_search_everywhere_driver_waits_for_results_samples(self):
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         self.assertRegex(driver, r'let samples = if tab == Tab::All \{\s*&search\.everywhere_all_results_ms\s*'
                                  r'\} else \{\s*&search\.everywhere_files_results_ms\s*\};\s*'
                                  r'samples\.len\(\) == expected')
 
     def test_paste_history_driver_expects_the_painted_filter_before_its_key(self):
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver/edit_assist.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver/edit_assist.rs').read_text()
         self.assertRegex(driver, r'update_readings\(\|run\| run\.expect_history_filter\(has_match, requested\)\);\s*'
                                  r'window\.dispatch_keystroke\(Keystroke::parse\(key\)\.unwrap\(\), cx\);')
 
@@ -1105,8 +1105,8 @@ class GuardTests(unittest.TestCase):
         import tempfile
         from unittest.mock import MagicMock, patch
 
-        marker = 'tempest-perf-failed: foreground lost before scripted input\n'
-        sample = 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n'
+        marker = 'fogbow-perf-failed: foreground lost before scripted input\n'
+        sample = 'fogbow-measure-json {"submission_errors":[],"refresh_ms":10}\n'
         exits = iter([(1, marker), (0, sample), (0, sample)])
         clock = [100.0]
         window = MagicMock()
@@ -1123,7 +1123,7 @@ class GuardTests(unittest.TestCase):
             destination.mkdir()
 
             def run(log, fresh):
-                return perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window, fresh_since=fresh)
+                return perf.run('perf-tree', root, log, {'binary': '/fogbow'}, window=window, fresh_since=fresh)
 
             try:
                 result = perf.run_pair(run, destination, 'tree', window)
@@ -1154,12 +1154,12 @@ class GuardTests(unittest.TestCase):
                 patch.object(perf, 'terminate_group'):
             log = Path(root) / 'tree.log'
             with self.assertRaisesRegex(RuntimeError, r'exit=101\n.*panicked at startup'):
-                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
+                perf.run('perf-tree', root, log, {'binary': '/fogbow'}, window=window)
             machine = json.loads(log.with_suffix('.machine.json').read_text())
             self.assertIn('exit=101', machine['status'])
             self.assertEqual(log.with_suffix('.stderr').read_text(), panic)
             with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
-                perf.run('perf-tree', root, Path(root) / 'no-window.log', {'binary': '/tempest'}, window=window)
+                perf.run('perf-tree', root, Path(root) / 'no-window.log', {'binary': '/fogbow'}, window=window)
 
     def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
         import json
@@ -1179,7 +1179,7 @@ class GuardTests(unittest.TestCase):
         def launch(args, **options):
             if '--watch' in args:
                 return probe
-            options['stderr'].write(b'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n')
+            options['stderr'].write(b'fogbow-measure-json {"submission_errors":[],"refresh_ms":10}\n')
             options['stderr'].flush()
             return process
 
@@ -1191,7 +1191,7 @@ class GuardTests(unittest.TestCase):
                 patch.object(perf.time, 'time_ns', side_effect=[start, input_at + 100_000, postflight['hid_at_ns']]):
             log = Path(root) / 'attempt.log'
             with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
-                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=MagicMock())
+                perf.run('perf-tree', root, log, {'binary': '/fogbow'}, window=MagicMock())
             self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), json.dumps(active) + '\n')
             self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
 
@@ -1412,7 +1412,7 @@ class GuardTests(unittest.TestCase):
                     patch.object(perf, 'guarded_wait', side_effect=perf.Interrupted('hid')), \
                     patch.object(perf, 'terminate_group') as terminate:
                 with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
-                    perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
+                    perf.run('perf-tree', root, log, {'binary': '/fogbow'}, window=window)
                 terminate.assert_called_once_with(process)
             self.assertEqual(log.with_suffix('.stdout').read_bytes(), b'prior stdout')
             self.assertEqual(log.with_suffix('.stderr').read_bytes(), b'prior stderr')
@@ -1488,7 +1488,7 @@ class GuardTests(unittest.TestCase):
                     return display
                 return perf.PIN if args[-1] == 'HEAD' else ''
 
-            with patch.dict(os.environ, TEMPEST_PERF_BINARY='/bin/sh', clear=True), \
+            with patch.dict(os.environ, FOGBOW_PERF_BINARY='/bin/sh', clear=True), \
                     patch.object(sys, 'argv', ['perf.py', '--diagnostic', 'audit', 'perf-tree']), \
                     patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
                     patch.object(perf, 'command', side_effect=command), \
@@ -1509,7 +1509,7 @@ class LanguageProcessTests(unittest.TestCase):
     def test_perf_lsp_process_limit_covers_its_phase_budgets_and_overhead(self):
         import re
 
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         phases = dict((name, int(seconds)) for name, seconds in re.findall(
             r'Self::\w+ => \("([a-z/-]+)", (\d+)\)', driver))
         self.assertEqual(len(phases), 7)
@@ -1520,7 +1520,7 @@ class LanguageProcessTests(unittest.TestCase):
         import json
         import tempfile
 
-        marker = 'tempest-perf-language-readiness settled=false progress_seen=true progress_end=false\n'
+        marker = 'fogbow-perf-language-readiness settled=false progress_seen=true progress_end=false\n'
         with tempfile.TemporaryDirectory() as root:
             trace = Path(root) / 'wire.jsonl'
 
@@ -1537,8 +1537,8 @@ class LanguageProcessTests(unittest.TestCase):
             self.assertFalse(perf.language_readiness_delayed(marker, trace))
 
     def test_language_process_overhead_excludes_the_phase_span(self):
-        stderr = ('tempest-perf-language-phase readiness/adoption begin at_ms=200.000000\n'
-                  'tempest-perf-language-phase hover end at_ms=10000.000000\n')
+        stderr = ('fogbow-perf-language-phase readiness/adoption begin at_ms=200.000000\n'
+                  'fogbow-perf-language-phase hover end at_ms=10000.000000\n')
         self.assertEqual(perf.language_process_overhead(stderr, 10210), 410)
         self.assertIsNone(perf.language_process_overhead('', 10210))
 
@@ -1955,7 +1955,7 @@ class DebugVarsTests(unittest.TestCase):
                     patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run), \
                     perf.Window('debug-vars', 1) as window:
                 table, missed = perf.run_set(
-                    base, ['perf-tree', 'perf-debug-vars'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    base, ['perf-tree', 'perf-debug-vars'], {'binary': '/frozen/fogbow', 'sha256': '1234'},
                     window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
             self.assertFalse(missed)
             self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
@@ -2057,7 +2057,7 @@ class TestTreeTests(unittest.TestCase):
                     patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run), \
                     perf.Window('test-tree', 1) as window:
                 table, missed = perf.run_set(
-                    base, ['perf-tree', 'perf-test-tree'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    base, ['perf-tree', 'perf-test-tree'], {'binary': '/frozen/fogbow', 'sha256': '1234'},
                     window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
             self.assertFalse(missed)
             self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
@@ -2111,7 +2111,7 @@ class SnippetTests(unittest.TestCase):
                     patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run):
                 with perf.Window('test', 15) as window:
                     table, missed = perf.run_set(destination, ['perf-completion'],
-                                                {'binary': '/frozen/tempest', 'sha256': '1234'},
+                                                {'binary': '/frozen/fogbow', 'sha256': '1234'},
                                                window, SimpleNamespace(snippet_only=False, diagnostic=False,
                                                                        guard_smoke=False))
             self.assertFalse(missed)
@@ -2138,9 +2138,9 @@ def check_foreground_trace(ticks, target_pid, next_pid=None):
         if active and next_pid is not None and foreground == next_pid:
             return
     if not active:
-        raise AssertionError(f'Tempest PID {target_pid} never appeared as frontmost and onscreen')
+        raise AssertionError(f'Fogbow PID {target_pid} never appeared as frontmost and onscreen')
     if next_pid is not None:
-        raise AssertionError(f'foreground never changed from Tempest to PID {next_pid}')
+        raise AssertionError(f'foreground never changed from Fogbow to PID {next_pid}')
 
 
 class ForegroundTraceTests(unittest.TestCase):
@@ -2317,7 +2317,7 @@ class TodoTreeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             destination = Path(directory)
             display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
-            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
 
             def record(scenario, project, *_args, **_options):
                 if scenario == 'perf-coverage':
@@ -2372,7 +2372,7 @@ class CodeVisionTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             destination = Path(directory)
             display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
-            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
             with patch.object(sys, 'argv', ['perf.sh', 'vision', 'perf-code-vision']), \
                  patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
                  patch.object(perf, 'command', return_value=display), \
@@ -2404,7 +2404,7 @@ class NavigationDropdownTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             destination = Path(directory)
             display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
-            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
             record = {'navigation_dropdown': {'open_to_frame_ms': 4.25}}
             with patch.object(sys, 'argv', ['perf.sh', 'navigation', 'perf-navigation-dropdown']), \
                  patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
@@ -3034,7 +3034,7 @@ class HistoryTests(unittest.TestCase):
                     patch.object(perf, 'command', side_effect=commands), \
                     patch.object(perf, 'run_pair', side_effect=run_pair), perf.Window('history', 1) as window:
                 table, missed = perf.run_set(
-                    base, ['perf-tree', 'perf-history'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    base, ['perf-tree', 'perf-history'], {'binary': '/frozen/fogbow', 'sha256': '1234'},
                     window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
             self.assertFalse(missed)
             self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
@@ -3143,7 +3143,7 @@ class EditAssistTests(unittest.TestCase):
                     patch.object(perf, 'run', side_effect=run) as launch, \
                     perf.Window('edit-assist', 1) as window:
                 scenarios = ['perf-edit-assist']
-                identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+                identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
                 options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False,
                                           scenarios=scenarios, file=None, memory_kind=None)
                 table, missed = perf.run_set(
@@ -3429,7 +3429,7 @@ class GitLogTests(unittest.TestCase):
             destination = Path(directory)
             root = destination / 'large-log'
             display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
-            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
             with patch.object(sys, 'argv', ['perf.sh', 'git-log', 'perf-git-log']), \
                  patch.object(perf, 'LARGE_LOG', root), \
                  patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
@@ -3875,7 +3875,7 @@ class FrameworksTests(unittest.TestCase):
     def test_frameworks_keeps_both_npm_clocks_and_uses_readiness_for_sfc(self):
         import re
 
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         self.assertTrue(re.search(
             r'let npm_typing = frameworks_typing\([^)]*Foundation::perf_npm_ready,', driver
         ), 'npm must use the submitted keystroke clock')
@@ -3887,7 +3887,7 @@ class FrameworksTests(unittest.TestCase):
             r'samples\s*\.submitted\s*\.push\(\s*'
             r'measurement::record\(\|record\| record\.keystroke_samples\[prior_keys\]\)', driver
         ), 'both clocks must sample the same dispatched key after the readiness wait')
-        frameworks = (perf.ROOT / 'crates/tempest-ui/src/frameworks_perf.rs').read_text()
+        frameworks = (perf.ROOT / 'crates/fogbow-ui/src/frameworks_perf.rs').read_text()
         self.assertIn('"npm_keys": npm_typing.submitted', frameworks)
         self.assertIn('"npm_ready": npm_typing.ready', frameworks)
 
@@ -3903,7 +3903,7 @@ class PythonTypingPerfTests(unittest.TestCase):
     def test_python_typing_dispatches_from_the_next_frame(self):
         import re
 
-        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        driver = (perf.ROOT / 'crates/fogbow/src/perf_driver.rs').read_text()
         _, _, typing = driver.partition("fn run_python_typing<'a>(")
         typing = typing.split('\nfn ', 1)[0]
         frame = re.search(
@@ -4034,7 +4034,7 @@ class RustTests(unittest.TestCase):
         display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
         options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False,
                                   scenarios=['perf-rust'], file=None, memory_kind=None)
-        identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+        identity = {'binary': '/frozen/fogbow', 'sha256': '1234'}
         with patch.object(perf, 'ROOT', root), patch.object(perf, 'LARGE', root / 'absent'), \
                 patch.object(perf, 'command', return_value=display), \
                 patch.object(perf, 'run', return_value=self.record()) as launch:
@@ -4063,7 +4063,7 @@ class RustTests(unittest.TestCase):
         (fixture / 'perf').mkdir(parents=True)
         (fixture / 'target').mkdir()
         (fixture / 'perf/large.rs').write_text('source fixture\n')
-        binary = root / 'tempest'
+        binary = root / 'fogbow'
         script = """#!/bin/sh
 set -eu
 test "$1" != "${0%/*}/rust-sample"
@@ -4071,9 +4071,9 @@ test "$(/bin/cat "$1/perf/large.rs")" = 'source fixture'
 test ! -e "$1/target"
 test "$(/bin/cat "$TMPDIR/trust.json")" = '[]'
 printf '%s\n' "$1"
-printf '%s\n' 'tempest-measure-json {"submission_errors":[]}' >&2
+printf '%s\n' 'fogbow-measure-json {"submission_errors":[]}' >&2
 """
-        payload = 'tempest-perf-rust-json ' + json.dumps(self.record()['rust'])
+        payload = 'fogbow-perf-rust-json ' + json.dumps(self.record()['rust'])
         state = {'hid_at_ns': 1, 'hid_idle_ns': 1}
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(perf, 'preflight', return_value=state), \

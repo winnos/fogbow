@@ -1,0 +1,14 @@
+[package]
+name = "fogbow-cssmodules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-project = { path = "../fogbow-project" }
+fogbow-syntax = { path = "../fogbow-syntax" }
+tree-sitter.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
