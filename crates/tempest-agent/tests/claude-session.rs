@@ -907,3 +907,66 @@ fn agent_cancellation_clears_the_current_revision_of_a_write_request() {
         assert_eq!(fake.log().len(), 3);
     });
 }
+
+#[test]
+fn banner_blank_and_malformed_stdout_lines_are_skipped_without_ending_the_turn() {
+    run(async {
+        let mut steps = vec![json!({"raw": "Claude Code fixture banner v0\n\n"})];
+        steps.extend(handshake());
+        steps.insert(2, json!({"raw": "warning: not json {\n"}));
+        steps.extend([
+            expect_prompt("one", "default"),
+            json!({"raw": "\u{1b}[32mprogress\u{1b}[0m\n"}),
+            ready(),
+            json!({"raw": "{\"type\":\"stream_event\"\n"}),
+            json!({"send":{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello."}}}}),
+            json!({"raw": "[1, 2, 3]\n"}),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TextDelta("Hello.".into())
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn a_crash_inside_an_unterminated_line_ends_the_turn_with_an_error() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            json!({"send":{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial"}}}}),
+            json!({"raw": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\""}),
+            json!({"exit": 9}),
+        ]);
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TextDelta("Partial".into())
+        );
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::TurnEnd(TurnEnd::Error(reason))
+            if reason.ends_with(SIGN_IN_HINT))
+        );
+        let pid = fake.log()[0]["pid"].as_i64().unwrap() as libc::pid_t;
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::Exited { status: Some(status), .. }
+            if status.code() == Some(9))
+        );
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(session.shutdown().await.unwrap().code(), Some(9));
+    });
+}

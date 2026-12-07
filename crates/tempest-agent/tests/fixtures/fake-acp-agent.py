@@ -36,6 +36,12 @@ with log.open("a", buffering=1) as events:
         elif "wait_for_file" in step:
             while not pathlib.Path(step["wait_for_file"]).exists():
                 time.sleep(0.01)
+        elif "raw" in step:
+            sys.stdout.write(step["raw"])
+            sys.stdout.flush()
+        elif "stderr" in step:
+            sys.stderr.write(step["stderr"])
+            sys.stderr.flush()
         elif "exit" in step:
             sys.exit(step["exit"])
         else:

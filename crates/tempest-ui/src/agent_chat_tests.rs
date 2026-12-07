@@ -2514,3 +2514,73 @@ fn ask_about_selection_opens_the_composer_and_sends_a_relative_range(cx: &mut Te
     assert!(visual.debug_bounds("agent-chat-selection-chip").is_none());
     reap_composer_agent(&owner, &mut visual);
 }
+
+#[gpui::test]
+fn a_crashed_turn_saves_no_tool_input_output_error_text_or_stderr(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::Status;
+    use serde_json::json;
+
+    const SENTINEL: &str = "SENTINEL-NOT-PERSISTED";
+    fn saved_files(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                saved_files(&path, out);
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let contains = |bytes: &[u8], needle: &str| {
+        bytes
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("work");
+    scenario.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[
+            {"type":"tool_use","id":"run-fixture","name":"Bash","input":{"command":format!("echo {SENTINEL}")}}
+        ]}}}),
+        json!({"send":{"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"run-fixture","content":format!("token={SENTINEL}")}
+        ]}}}),
+        json!({"stderr": format!("Authorization: Bearer {SENTINEL}\n")}),
+        json!({"send":{"type":"result","is_error":true,"result":format!("{SENTINEL} failed"),"session_id":"sess-fixture-0001"}}),
+        json!({"exit": 9}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let chat = &view.agent_chat.active;
+            chat.conversation.session.status == Status::Exited && !chat.dirty
+        })
+    });
+    let store = project.path().join("support/agent-chat");
+    crate::run_tests::wait(cx, |_| {
+        let mut files = Vec::new();
+        saved_files(&store, &mut files);
+        files.iter().any(|(path, bytes)| {
+            path.file_name().is_some_and(|name| name != "index.json")
+                && contains(bytes, "\"exited\"")
+        })
+    });
+    owner.read_with(&visual, |view, _| {
+        let live = format!("{:?}", view.agent_chat.active.conversation.session.items());
+        assert!(live.contains(SENTINEL), "the live view keeps the details");
+    });
+    let mut files = Vec::new();
+    saved_files(&store, &mut files);
+    assert!(files.iter().any(|(_, bytes)| contains(bytes, "work")));
+    for (path, bytes) in files {
+        assert!(
+            !contains(&bytes, SENTINEL),
+            "{} persisted a secret",
+            path.display()
+        );
+    }
+}

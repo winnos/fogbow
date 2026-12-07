@@ -994,3 +994,91 @@ fn a_changed_base_cannot_be_approved_or_reused_for_an_acp_write() {
         }
     });
 }
+
+#[test]
+fn banner_blank_and_malformed_stdout_lines_are_skipped_around_a_turn() {
+    run(async {
+        let mut steps = start_steps();
+        steps.insert(0, json!({"raw": "fake ACP agent starting\n\n"}));
+        steps.insert(2, json!({"raw": "warning: not json {\n"}));
+        steps.extend([
+            expect_prompt("Hello"),
+            json!({"raw": "\u{1b}[32mprogress\u{1b}[0m\n"}),
+            json!({"send": {"method": "session/update", "params": {
+                "sessionId": SESSION_ID,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hi."}}
+            }}}),
+            json!({"raw": "{\"jsonrpc\":\"2.0\",\"method\"\n"}),
+            json!({"send": {"id": 3, "result": {"stopReason": "end_turn"}}}),
+            json!({"hold": true}),
+        ]);
+        let fake = Fake::scenario(json!(steps));
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Hello");
+        assert_eq!(next(&mut events).await, AgentEvent::TextDelta("Hi.".into()));
+        finish_turn(session, &mut events).await;
+    });
+}
+
+#[test]
+fn outside_paths_are_refused_for_reads_and_writes_without_asking_in_both_modes() {
+    run(async {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+            let refused = |id: &str| {
+                json!({"expect": {"id": id, "error": {
+                    "code": -32002,
+                    "message": "The file is outside this project or could not be resolved."
+                }}})
+            };
+            let fs_call = |id: &str, method: &str, path: &str| {
+                let mut params = json!({"sessionId": SESSION_ID, "path": path});
+                if method == "fs/write_text_file" {
+                    params["content"] = json!("overwritten by the agent");
+                }
+                json!({"send": {"id": id, "method": method, "params": params}})
+            };
+            let mut steps = start_steps();
+            steps.push(expect_prompt("Escape"));
+            for (id, method, path) in [
+                ("read-leaf", "fs/read_text_file", "{ALIAS}/leaf-out.txt"),
+                ("write-leaf", "fs/write_text_file", "{ALIAS}/leaf-out.txt"),
+                (
+                    "write-parent",
+                    "fs/write_text_file",
+                    "{ROOT}/../outside/new.txt",
+                ),
+                (
+                    "write-link-dir",
+                    "fs/write_text_file",
+                    "{ALIAS}/link-out/existing.txt",
+                ),
+            ] {
+                steps.extend([fs_call(id, method, path), refused(id)]);
+            }
+            steps.extend([
+                json!({"send": {"id": 3, "result": {"stopReason": "end_turn"}}}),
+                json!({"hold": true}),
+            ]);
+            let fake = Fake::scenario(json!(steps));
+            let outside = link_out(&fake);
+            symlink(
+                outside.join("existing.txt"),
+                fake.canonical.join("leaf-out.txt"),
+            )
+            .unwrap();
+            let mut config = fake.config();
+            config.permission_mode = mode;
+            let (session, mut events) = session::start(config).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Escape");
+            // No permission or write card reaches the user for an outside path.
+            finish_turn(session, &mut events).await;
+            assert_eq!(
+                fs::read_to_string(outside.join("existing.txt")).unwrap(),
+                "external fixture"
+            );
+            assert!(!outside.join("new.txt").exists());
+        }
+    });
+}
