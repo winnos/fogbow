@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check sign-off on fork pull requests
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The checkout is the pull request merge commit: HEAD^1 is the base tip it
+          # merged into and HEAD^2 is the pull request head.
+          status=0
+          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
+            if [ -z "$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$commit")" ]; then
+              echo "::error::Commit $commit has no Signed-off-by trailer."
+              status=1
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "Every commit in a pull request from a fork must be signed off (git commit -s)."
+            echo "The sign-off certifies the Developer Certificate of Origin: https://developercertificate.org/"
+            echo "To sign off the commits on this branch: git rebase --signoff $BASE_SHA && git push --force-with-lease"
+          fi
+          exit "$status"
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+          rustc --version
+          python3 --version
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: static-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: static-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Token gate
+        run: scripts/check-tokens.sh
+      - name: Cache cargo-deny
+        id: cargo-deny
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.21.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-deny
+        if: steps.cargo-deny.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny --version 0.21.0
+      - name: License check
+        run: cargo deny check licenses
+
+  lint:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 10)'
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+      - name: Cache Cargo registry and build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: lint-${{ runner.os }}-${{ runner.arch }}-
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+      - name: Clippy
+        run: cargo clippy --workspace -- -D clippy::disallowed_methods
+      - name: Layering gate
+        run: scripts/check-layering.sh
+      - name: Performance script tests
+        run: python3 scripts/test-perf.py
+      - name: Disk usage
+        if: always()
+        run: df -h /
+
+  test:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            fixtures/ts-sample/package-lock.json
+            fixtures/eslint-flat/package-lock.json
+            fixtures/eslint-legacy/package-lock.json
+            fixtures/web-sample/package-lock.json
+            fixtures/tailwind-v3/package-lock.json
+            fixtures/tailwind-v4/package-lock.json
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          node --version
+          python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 10)'
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+      - name: Cache Cargo registry and build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare fixtures
+        run: |
+          fixtures/ts-sample/prepare.sh
+          fixtures/web-sample/prepare.sh
+          fixtures/rust-sample/prepare.sh
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+      - name: Test
+        run: |
+          # Known flaky tests. Each one is skipped until it is fixed; remove its
+          # line in the commit that fixes it.
+          skips=(
+            # tempest-ui project_errors_tests: the project check does not settle
+            # under full-suite load; it passes when run alone.
+            --skip a_timed_out_check_disables_automatic_reruns
+            # tempest-run tests/run/execute.rs: the fixture creates its PID file
+            # before writing the PID, so the reader can parse an empty file.
+            --skip dropping_an_env_run_kills_the_script_group
+            # tempest-ui trust.rs: a tempest-tsc thread can wake the GPUI test
+            # scheduler, which reports "Your test is not deterministic".
+            --skip untrusted_folder_prompts_before_any_server_start
+          )
+          cargo test --offline --workspace -- "${skips[@]}"
+      - name: Disk usage
+        if: always()
+        run: df -h /
