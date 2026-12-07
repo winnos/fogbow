@@ -20,6 +20,9 @@ use tempest_agent::{
 use tempest_project::TrustStore;
 use tokio::{runtime::Builder, sync::mpsc, time::timeout};
 
+#[path = "fixtures/python.rs"]
+mod python;
+
 const DEADLINE: Duration = Duration::from_secs(10);
 const SESSION_ID: &str = "sess-fixture-0001";
 const INIT: &str = "tempest-initialize";
@@ -58,7 +61,8 @@ impl Fake {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+                "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+                escape(python::python_executable()),
                 escape(&stub),
                 escape(&script),
                 escape(&log)
@@ -262,7 +266,7 @@ fn initialization_timeout_reaps_the_process_without_sending_the_prompt() {
     run(async {
         let fake = Fake::new(vec![handshake().remove(0), json!({"hold":true})]);
         let mut config = fake.config();
-        config.initialize_timeout = Duration::from_millis(250);
+        config.initialize_timeout = Duration::from_secs(1);
         let (session, mut events) = session::start(config).unwrap();
         prompt(&session, "do not send yet");
         assert!(

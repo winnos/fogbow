@@ -24,6 +24,9 @@ use tempest_agent::{
 use tempest_project::{TrustStore, atomic::WriteOutcome};
 use tokio::{runtime::Builder, sync::mpsc, time::timeout};
 
+#[path = "fixtures/python.rs"]
+mod python;
+
 const SESSION_ID: &str = "sess-fixture-0001";
 type Events = mpsc::UnboundedReceiver<AgentEvent>;
 
@@ -60,7 +63,8 @@ impl Fake {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+                "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+                escape(python::python_executable()),
                 escape(&stub),
                 escape(&script),
                 escape(&log)

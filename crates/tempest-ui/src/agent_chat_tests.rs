@@ -6,6 +6,9 @@ use crate::{
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
+#[path = "../../tempest-agent/tests/fixtures/python.rs"]
+mod python;
+
 fn workbench(
     cx: &mut TestAppContext,
     trusted: Option<bool>,
@@ -169,7 +172,8 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
     executable(
         &executable_path,
         &format!(
-            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+            quote(python::python_executable()),
             quote(&fake),
             quote(&script),
             quote(&log)
@@ -299,7 +303,8 @@ fn staged_claude(project: &std::path::Path, scenario: &serde_json::Value) -> std
     executable(
         &program,
         &format!(
-            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+            quote(python::python_executable()),
             quote(&fake),
             quote(&script),
             quote(&log)
@@ -1322,7 +1327,8 @@ fn a_saved_acp_session_loads_without_replaying_the_transcript(cx: &mut TestAppCo
     executable(
         &project.path().join("bin/custom"),
         &format!(
-            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+            quote(python::python_executable()),
             quote(&fixtures.join("fake-acp-agent.py")),
             quote(&scenario),
             quote(&log),
@@ -2185,7 +2191,8 @@ fn staged_acp(project: &std::path::Path, scenario: &serde_json::Value) {
     executable(
         &project.join("bin/custom"),
         &format!(
-            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            "#!/bin/sh\nexec {} {} --script {} --log {} \"$@\"\n",
+            quote(python::python_executable()),
             quote(&fake),
             quote(&script),
             quote(&log)
