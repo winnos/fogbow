@@ -6,6 +6,7 @@ use gpui::{prelude::*, *};
 use tempest_text::{Buffer, EditCommand, EditKind, Selection};
 
 use crate::{
+    agent_chat::SelectionAttachment,
     agent_chat_mention::Mention,
     foundation::Foundation,
     state::{agent_chat::transcript::Status, dock::ToolWindowId, line_input::LineInput},
@@ -21,6 +22,7 @@ pub(crate) struct Composer {
     pub(crate) mentioned_files: Vec<PathBuf>,
     pub(crate) mention: Option<Mention>,
     pub(crate) dismissed_mention: Option<usize>,
+    pub(crate) selection: Option<SelectionAttachment>,
     focused: bool,
     scroll: Point<Pixels>,
     bounds: Option<Bounds<Pixels>>,
@@ -37,6 +39,7 @@ impl Composer {
             mentioned_files: Vec::new(),
             mention: None,
             dismissed_mention: None,
+            selection: None,
             focused: false,
             scroll: Point::default(),
             bounds: None,
@@ -52,6 +55,7 @@ impl Composer {
         self.mentioned_files.clear();
         self.mention = None;
         self.dismissed_mention = None;
+        self.selection = None;
     }
 }
 
@@ -70,6 +74,20 @@ pub(crate) fn attachment_chip(label: String, a: &ThemeAdapter) -> Div {
 }
 
 impl Foundation {
+    pub(crate) fn focus_agent_chat_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tool_window_focused(ToolWindowId::AgentChat) {
+            self.focus_tool_window(ToolWindowId::AgentChat, window, cx);
+        }
+        self.agent_chat.composer.focused = true;
+        window.focus(&self.agent_chat.composer.focus, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.agent_chat.composer.focus);
+    }
+
     pub(crate) fn agent_chat_composer_focused(&self) -> bool {
         self.agent_chat.composer.focused && self.tool_window_focused(ToolWindowId::AgentChat)
     }
@@ -190,6 +208,36 @@ impl Foundation {
             .gap(length(a.scales.space.step_1))
             .px(length(a.scales.space.step_2))
             .children(self.agent_chat_current_file_chip(a, cx))
+            .children(
+                self.agent_chat
+                    .composer
+                    .selection
+                    .as_ref()
+                    .map(|selection| {
+                        let label = crate::state::agent_chat::attachments::selection_label(
+                            &selection.path,
+                            &selection.lines,
+                        );
+                        attachment_chip(label, a)
+                            .debug_selector(|| "agent-chat-selection-chip".into())
+                            .child(
+                                div()
+                                    .id("agent-chat-remove-selection")
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let composer = &mut this.agent_chat.composer;
+                                        composer.selection = None;
+                                        composer.attachment_task = None;
+                                        composer.attachment_error = None;
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            )
+                    }),
+            )
             .children(self.agent_chat.composer.mentioned_files.iter().map(|path| {
                 let label = path.display().to_string();
                 let selector = format!("agent-chat-mentioned-file-{label}");
@@ -275,9 +323,7 @@ impl Foundation {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.commit_composition();
                     if !this.agent_chat_composer_focused() {
-                        this.focus_tool_window(ToolWindowId::AgentChat, window, cx);
-                        this.agent_chat.composer.focused = true;
-                        window.focus(&this.agent_chat.composer.focus, cx);
+                        this.focus_agent_chat_composer(window, cx);
                     }
                     this.input.line_bounds = this.agent_chat.composer.bounds;
                     if let Some(offset) = this.character_index_for_point(event.position, window, cx)

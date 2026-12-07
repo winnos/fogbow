@@ -10,6 +10,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn ask_agent_about_selection_appends_its_shortcut() {
+    let keymap = Keymap::default();
+    let last = keymap.bindings.last().unwrap();
+    assert_eq!(last.action, ActionId::AskAgentAboutSelection);
+    assert_eq!(last.keystroke(), "ctrl-cmd-a");
+    assert_eq!(
+        keymap
+            .bindings
+            .iter()
+            .filter(|binding| binding.keystroke() == "ctrl-cmd-a")
+            .count(),
+        1
+    );
+}
+
 fn setup(
     cx: &mut TestAppContext,
     source: Option<&str>,

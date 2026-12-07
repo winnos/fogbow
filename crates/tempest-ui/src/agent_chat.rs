@@ -1,5 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -50,6 +51,13 @@ pub(crate) struct AgentStatus {
     pub(crate) working: usize,
 }
 
+#[derive(Clone)]
+pub(crate) struct SelectionAttachment {
+    pub(crate) path: PathBuf,
+    pub(crate) lines: RangeInclusive<usize>,
+    pub(crate) text: String,
+}
+
 impl AgentStatus {
     pub(crate) fn tint(&self, a: &ThemeAdapter) -> Hsla {
         color(if self.working > 0 {
@@ -86,6 +94,46 @@ impl Foundation {
         let root = self.canonical_file_operation_root.as_deref()?;
         let path = doc.key()?.path().strip_prefix(root).ok()?;
         Some((path, doc.dirty.then_some(buffer)))
+    }
+
+    pub(crate) fn ask_agent_about_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_discovery_scope().is_none() {
+            return;
+        }
+        self.commit_composition();
+        let Some((path, _)) = self.agent_chat_current_file() else {
+            return;
+        };
+        let Some((buffer, selections)) = self.visible_snapshot() else {
+            return;
+        };
+        let Some(range) = selections
+            .selections
+            .iter()
+            .find(|selection| !selection.is_empty())
+            .map(|selection| selection.range())
+        else {
+            return;
+        };
+        let lines = buffer.byte_to_line(range.start) + 1..=buffer.byte_to_line(range.end - 1) + 1;
+        let Ok(text) = buffer.slice(range) else {
+            return;
+        };
+        let selection = SelectionAttachment {
+            path: path.to_owned(),
+            lines,
+            text: text.to_string(),
+        };
+        self.show_tool_window(ToolWindowId::AgentChat, window, cx);
+        let composer = &mut self.agent_chat.composer;
+        composer.selection = Some(selection);
+        composer.attachment_task = None;
+        composer.attachment_error = None;
+        self.focus_agent_chat_composer(window, cx);
     }
 
     pub(crate) fn agent_proposal_controls(

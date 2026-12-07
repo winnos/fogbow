@@ -622,6 +622,7 @@ expanded when recent projects are available.
 | `RunAllTests` | Run All Tests | Unbound | Built |
 | `AgentChat` | Agent Chat | Unbound | Built |
 | `CopyAgentInstallCommand` | Copy Agent Install Command | Unbound | Built |
+| `AskAgentAboutSelection` | Ask Agent About Selection | `ctrl-cmd-a` | Built |
 
 <!-- /actions -->
 

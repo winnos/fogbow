@@ -347,6 +347,7 @@ macro_rules! action_table {
             RunAllTests, "RunAllTests", "Run All Tests", None, None, 5, Some(|context| context.can_run_all_cargo_tests), true;
             AgentChat, "AgentChat", "Agent Chat", None, None, 6, Some(always), true;
             CopyAgentInstallCommand, "CopyAgentInstallCommand", "Copy Agent Install Command", Some("Copy"), None, 6, Some(|context| context.agent_install_available), false;
+            AskAgentAboutSelection, "AskAgentAboutSelection", "Ask Agent About Selection", None, key("a", CTRL | CMD), 6, Some(ask_agent_about_selection), true;
         }
     };
 }

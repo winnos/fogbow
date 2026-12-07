@@ -250,7 +250,8 @@ impl Foundation {
             snapshot(path, buffer)
         });
         let files: Vec<_> = current.into_iter().chain(mentioned).collect();
-        if !files.is_empty()
+        let selection = panel.composer.selection.clone();
+        if (!files.is_empty() || selection.is_some())
             && let Some(root) = self.project_root.clone()
         {
             let scope = root.clone();
@@ -261,10 +262,19 @@ impl Foundation {
                     .collect();
                 attachments::resolve(
                     &root,
-                    files.iter().map(|(path, dirty)| Chip {
-                        path,
-                        source: dirty.as_deref().map_or(Source::Reference, Source::Dirty),
-                    }),
+                    files
+                        .iter()
+                        .map(|(path, dirty)| Chip {
+                            path,
+                            source: dirty.as_deref().map_or(Source::Reference, Source::Dirty),
+                        })
+                        .chain(selection.iter().map(|selection| Chip {
+                            path: &selection.path,
+                            source: Source::Selection {
+                                lines: selection.lines.clone(),
+                                text: &selection.text,
+                            },
+                        })),
                 )
             });
             self.agent_chat.composer.attachment_task =

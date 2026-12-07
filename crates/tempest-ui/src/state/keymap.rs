@@ -254,38 +254,37 @@ const fn contextual_with(
 
 impl Default for Keymap {
     fn default() -> Self {
+        let shortcut = |id: ActionId| {
+            id.spec()
+                .shortcut
+                .as_ref()
+                .map(|shortcut| (id, std::slice::from_ref(shortcut)))
+        };
         Self {
             bindings: EXTRA_DEFAULTS
                 .iter()
-                .map(|&(action, shortcut)| (action, shortcut))
+                .map(|(action, shortcut)| (*action, std::slice::from_ref(shortcut)))
                 .chain(
                     ACTIONS
                         .iter()
-                        .filter_map(|spec| spec.shortcut.map(|shortcut| (spec.id, shortcut))),
+                        .map(|spec| spec.id)
+                        .filter(|id| !AGENT_CHAT_ACTIONS.contains(id))
+                        .filter_map(shortcut),
                 )
-                .map(|(action, shortcut)| Binding {
-                    keystrokes: vec![Shortcut {
-                        key: shortcut.key.to_owned(),
-                        modifiers: shortcut.modifiers,
-                    }],
+                .chain(CHORD_DEFAULTS.iter().copied())
+                .chain(AGENT_CHAT_ACTIONS.iter().copied().filter_map(shortcut))
+                .map(|(action, strokes)| Binding {
+                    keystrokes: strokes
+                        .iter()
+                        .map(|stroke| Shortcut {
+                            key: stroke.key.to_owned(),
+                            modifiers: stroke.modifiers,
+                        })
+                        .collect(),
                     action,
                     line: 1,
                     column: 1,
                 })
-                .chain(CHORD_DEFAULTS.iter().map(|&(action, strokes)| {
-                    Binding {
-                        keystrokes: strokes
-                            .iter()
-                            .map(|stroke| Shortcut {
-                                key: stroke.key.to_owned(),
-                                modifiers: stroke.modifiers,
-                            })
-                            .collect(),
-                        action,
-                        line: 1,
-                        column: 1,
-                    }
-                }))
                 .collect(),
             find_replace_all_default: true,
         }
@@ -964,6 +963,8 @@ pub const CHORD_DEFAULTS: &[(ActionId, &[Shortcut<&str>])] = &[(
         modifiers: 0,
     }; 2],
 )];
+
+const AGENT_CHAT_ACTIONS: &[ActionId] = &[ActionId::AskAgentAboutSelection];
 
 #[cfg(test)]
 #[test]

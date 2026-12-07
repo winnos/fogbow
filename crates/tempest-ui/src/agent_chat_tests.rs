@@ -2408,3 +2408,109 @@ fn mention_keys_give_the_ime_priority_and_escape_leaves_the_turn_running(cx: &mu
     });
     reap_composer_agent(&owner, &mut visual);
 }
+
+#[gpui::test]
+fn ask_about_selection_requires_a_trusted_project_and_selected_text(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let (_project, owner, mut visual) = workbench(cx, Some(true));
+    let action = ActionId::AskAgentAboutSelection.spec();
+    owner.read_with(&visual, |view, _| {
+        assert!(!action.enabled(&view.action_context(), true))
+    });
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.focus_editor(window, cx);
+            view.edit(
+                tempest_text::EditCommand::Insert("text"),
+                tempest_text::EditKind::Isolated,
+                cx,
+            );
+            view.select_at(0, false, false, cx);
+            view.select_at(4, true, false, cx);
+            assert!(action.enabled(&view.action_context(), true));
+            view.folder_trust.as_mut().unwrap().dont_trust();
+            assert!(!action.enabled(&view.action_context(), true));
+            cx.notify();
+        })
+    });
+    visual.simulate_keystrokes("ctrl-cmd-a");
+    assert!(visual.debug_bounds("dock-tab-agent-chat").is_none());
+}
+
+#[gpui::test]
+fn ask_about_selection_opens_the_composer_and_sends_a_relative_range(cx: &mut TestAppContext) {
+    use crate::state::{actions::ActionId, agent_chat::transcript::Content};
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let path = project.path().join("src/lib.rs");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    let lines = (1..=32)
+        .map(|line| format!("line {line}\n"))
+        .collect::<Vec<_>>();
+    std::fs::write(&path, lines.concat()).unwrap();
+    let path = path.canonicalize().unwrap();
+    let selected = lines[11..30].concat();
+    let mut scenario = claude_prompt_start(&format!(
+        "Explain\n\nsrc/lib.rs\nsrc/lib.rs:L12–L30\n{selected}"
+    ));
+    scenario.extend([
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.matches_file_path(&path) && doc.buffer.is_some())
+        })
+    });
+    owner.update(&mut visual, |view, cx| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        let start = buffer.line_to_byte(11);
+        let end = buffer.line_to_byte(30);
+        view.select_at(start, false, false, cx);
+        view.select_at(end, true, false, cx);
+    });
+    paint(&mut visual);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.arrange_editor_menu(window, cx);
+            let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+            assert!(
+                rows.iter()
+                    .any(|row| row.action == Some(ActionId::AskAgentAboutSelection) && row.enabled)
+            );
+            view.clear_menu(cx);
+        })
+    });
+    visual.simulate_keystrokes("cmd-shift-p");
+    visual.simulate_input("Ask Agent About Selection");
+    owner.read_with(&visual, |view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let selected = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(popup.actions[selected], ActionId::AskAgentAboutSelection);
+        assert!(popup.state.items[selected].enabled);
+    });
+    visual.simulate_keystrokes("escape");
+    visual.simulate_keystrokes("ctrl-cmd-a");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-selection-chip");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.agent_chat_composer_focused());
+        let selection = view.agent_chat.composer.selection.as_ref().unwrap();
+        assert_eq!(selection.lines, 12..=30);
+        assert_eq!(selection.text, selected);
+    });
+    visual.simulate_input("Explain");
+    visual.simulate_keystrokes("enter");
+    wait_for_agent_idle(cx, &owner);
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(&items[0].content, Content::User { chips, .. } if chips == &["src/lib.rs:L12–L30"]));
+    });
+    assert!(visual.debug_bounds("agent-chat-selection-chip").is_none());
+    reap_composer_agent(&owner, &mut visual);
+}

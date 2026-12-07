@@ -1327,6 +1327,17 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
                 .chain([CopyAgentInstallCommand])
                 .collect(),
         ),
+        (
+            ActionContext {
+                agent_chat_available: true,
+                document_has_selection: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([AskAgentAboutSelection])
+                .collect(),
+        ),
     ];
     (live, cases)
 }
@@ -1530,6 +1541,7 @@ fn enabled_rule_table() {
             CopyRustAnalyzerInstallCommand,
             RunAllTests,
             CopyAgentInstallCommand,
+            AskAgentAboutSelection,
         ]))
         .copied()
         .collect()
@@ -1965,6 +1977,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RunAllTests,
         AgentChat,
         CopyAgentInstallCommand,
+        AskAgentAboutSelection,
     ];
     assert_eq!(
         ACTIONS

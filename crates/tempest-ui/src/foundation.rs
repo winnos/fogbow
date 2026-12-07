@@ -2130,6 +2130,8 @@ impl Foundation {
         self.ruff_intention_action_context(&mut context);
         context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
         context.agent_install_available = self.agent_install_command().is_some();
+        context.agent_chat_available =
+            self.agent_discovery_scope().is_some() && self.agent_chat_current_file().is_some();
         context.can_run_all_cargo_tests =
             context.can_run_tests_in_file && self.active_rust_test_source();
         context
@@ -3031,6 +3033,18 @@ impl Render for Foundation {
                                     cx,
                                 );
                             }
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::AskAgentAboutSelection
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::AskAgentAboutSelection, window, cx| {
+                            this.ask_agent_about_selection(window, cx);
                         },
                     ))
                 },

@@ -81,14 +81,15 @@ pub fn resolve<'a>(
         .collect())
 }
 
+pub(crate) fn selection_label(path: &Path, lines: &RangeInclusive<usize>) -> String {
+    format!("{}:L{}–L{}", path.display(), lines.start(), lines.end())
+}
+
 fn attachment(path: PathBuf, source: Source<'_>) -> Attachment {
     let (label, text) = match source {
         Source::Reference => (path.display().to_string(), None),
         Source::Dirty(text) => (path.display().to_string(), Some(text)),
-        Source::Selection { ref lines, text } => (
-            format!("{}:L{}–L{}", path.display(), lines.start(), lines.end()),
-            Some(text),
-        ),
+        Source::Selection { ref lines, text } => (selection_label(&path, lines), Some(text)),
     };
     let too_large = text.is_some_and(|text| text.len() as u64 > FILE_THRESHOLDS.max_file_bytes);
     let part = match text.filter(|_| !too_large) {

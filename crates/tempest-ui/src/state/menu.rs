@@ -194,6 +194,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(SurroundWith, context, true),
         Row::action(ToggleBookmark, context, true),
         Row::action(ToggleBookmarkWithMnemonic, context, true),
+        Row::action(AskAgentAboutSelection, context, true),
     ]
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
@@ -512,11 +513,12 @@ mod tests {
                     Some(ActionId::SurroundWith),
                     Some(ActionId::ToggleBookmark),
                     Some(ActionId::ToggleBookmarkWithMnemonic),
+                    Some(ActionId::AskAgentAboutSelection),
                 ]
             );
             assert_eq!(
                 rows.iter().map(|row| row.enabled).collect::<Vec<_>>(),
-                enabled
+                enabled.into_iter().chain([false]).collect::<Vec<_>>()
             );
             assert!(
                 rows.iter()
