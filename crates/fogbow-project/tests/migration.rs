@@ -234,6 +234,56 @@ fn symlinked_old_root_and_internal_links_are_copied_safely() {
 }
 
 #[test]
+fn relative_links_that_resolve_into_tempest_point_at_the_fogbow_copy() {
+    let roots = Roots::new();
+    roots.seed_old();
+    fs::create_dir_all(roots.old.join("nested/deeper")).unwrap();
+    fs::create_dir(roots.old.join("shared")).unwrap();
+    symlink("../Tempest/shared", roots.old.join("scratches")).unwrap();
+    symlink("Tempest", roots.sibling("alias")).unwrap();
+    symlink(
+        "../../../alias/shared",
+        roots.old.join("nested/deeper/link"),
+    )
+    .unwrap();
+    fs::write(roots.sibling("outside"), b"external").unwrap();
+    symlink("../outside", roots.old.join("external")).unwrap();
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    let shared = roots.new.join("shared").canonicalize().unwrap();
+    assert_eq!(roots.new.join("scratches").canonicalize().unwrap(), shared);
+    assert_eq!(
+        roots.new.join("nested/deeper/link").canonicalize().unwrap(),
+        shared
+    );
+    assert_eq!(
+        fs::read_link(roots.new.join("external")).unwrap(),
+        Path::new("../outside")
+    );
+    assert_eq!(
+        fs::read_link(roots.old.join("scratches")).unwrap(),
+        Path::new("../Tempest/shared")
+    );
+}
+
+#[test]
+fn migration_refuses_a_source_that_reaches_external_data_through_staging() {
+    let roots = Roots::new();
+    let external = roots.sibling("external");
+    fs::create_dir(&external).unwrap();
+    fs::write(external.join("original"), b"keep").unwrap();
+    let staging = roots.sibling(".Fogbow.migrating");
+    fs::create_dir(&staging).unwrap();
+    symlink(&external, staging.join("alias")).unwrap();
+    symlink(".Fogbow.migrating/alias", &roots.old).unwrap();
+    roots.pending(json!({"state": "copying"}));
+    let before = snapshot(roots.temp.path());
+    let outcome = migration::migrate_root(&roots.old, &roots.new);
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    assert_eq!(snapshot(roots.temp.path()), before);
+    assert_eq!(fs::read(roots.old.join("original")).unwrap(), b"keep");
+}
+
+#[test]
 fn unreadable_entries_and_special_files_are_skipped_but_unreadable_root_fails() {
     let roots = Roots::new();
     roots.seed_old();

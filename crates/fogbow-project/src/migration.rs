@@ -192,10 +192,12 @@ impl<'a> Paths<'a> {
     fn check_separate(&self, old: Option<&Path>) -> io::Result<()> {
         if let Some(old) = old {
             let parent = resolve_existing(self.parent);
+            let protected = [self.new, &self.staging, &self.lock, &self.pending];
             if parent.starts_with(old)
-                || [self.new, &self.staging, &self.pending]
+                || protected
                     .into_iter()
                     .any(|path| path.canonicalize().is_ok_and(|path| old.starts_with(path)))
+                || traverses(self.old, &protected)?
             {
                 return Err(io::Error::new(
                     ErrorKind::InvalidInput,
@@ -560,6 +562,48 @@ fn old_directory(path: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
+/// Inspect each component before following symlinks. The final canonical
+/// path alone cannot show that removing a staging alias would break the source.
+fn traverses(source: &Path, protected: &[&Path]) -> io::Result<bool> {
+    let mut tail = std::path::absolute(source)?;
+    let mut resolved = PathBuf::new();
+    let protected: Vec<_> = protected
+        .iter()
+        .filter_map(|path| fs::symlink_metadata(path).ok())
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+        .collect();
+    for _ in 0..40 {
+        let mut components = tail.components();
+        let mut link = None;
+        while let Some(component) = components.next() {
+            match component {
+                Component::RootDir => resolved = PathBuf::from("/"),
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Normal(part) => {
+                    resolved.push(part);
+                    let metadata = fs::symlink_metadata(&resolved)?;
+                    if protected.contains(&(metadata.dev(), metadata.ino())) {
+                        return Ok(true);
+                    }
+                    if metadata.is_symlink() {
+                        link = Some(fs::read_link(&resolved)?.join(components.as_path()));
+                        resolved.pop();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(next) = link else {
+            return Ok(false);
+        };
+        tail = next;
+    }
+    Err(io::Error::other("Too many symlinks in migration source"))
+}
+
 fn present(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -794,13 +838,18 @@ fn plan_link(old: &Path, new: &Path, directory: &Path, text: &Path) -> PathBuf {
         if let Ok(relative) = resolve_existing(text).strip_prefix(old) {
             return new.join(relative);
         }
-    } else if old.parent() != new.parent()
-        && let Ok(resolved) = directory.join(text).canonicalize()
-        && !resolved.starts_with(old)
+    } else if let Ok(resolved) = directory.join(text).canonicalize()
         && let Ok(relative_dir) = directory.strip_prefix(old)
-        && resolved != resolve_existing(&new.join(relative_dir).join(text))
     {
-        return resolved;
+        let candidate = new.join(relative_dir).join(text);
+        if let Ok(relative) = resolved.strip_prefix(old) {
+            let target = new.join(relative);
+            if normalize_components(PathBuf::new(), &candidate) != target {
+                return target;
+            }
+        } else if old.parent() != new.parent() && resolved != resolve_existing(&candidate) {
+            return resolved;
+        }
     }
     text.to_owned()
 }
@@ -808,21 +857,25 @@ fn plan_link(old: &Path, new: &Path, directory: &Path, text: &Path) -> PathBuf {
 /// Resolve aliases such as /var and /tmp even when the link target is missing.
 fn resolve_existing(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
-        if let Ok(mut resolved) = ancestor.canonicalize() {
+        if let Ok(resolved) = ancestor.canonicalize() {
             let suffix = path.strip_prefix(ancestor).expect("ancestor prefix");
-            for component in suffix.components() {
-                match component {
-                    Component::ParentDir => {
-                        resolved.pop();
-                    }
-                    Component::Normal(part) => resolved.push(part),
-                    _ => {}
-                }
-            }
-            return resolved;
+            return normalize_components(resolved, suffix);
         }
     }
     path.to_owned()
+}
+
+fn normalize_components(mut base: PathBuf, path: &Path) -> PathBuf {
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => base.push(component.as_os_str()),
+            Component::ParentDir => {
+                base.pop();
+            }
+            _ => {}
+        }
+    }
+    base
 }
 
 fn rekey_scratches(staging: &Path, old: &Path, new: &Path, ops: &dyn Ops) -> io::Result<usize> {

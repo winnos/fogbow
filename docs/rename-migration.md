@@ -26,6 +26,10 @@ same directory. The default download path for `scripts/prepare-js-debug.sh`
 is now `~/Library/Caches/fogbow/`. On a case-sensitive volume, a separate
 lowercase cache stays at its original path.
 
+Links that resolve inside the Tempest root are redirected to the corresponding
+Fogbow path. Links to outside data keep their targets. Fogbow stops migration
+if reaching the old root requires going through one of its migration paths.
+
 The macOS bundle ID changed to `io.github.winnos.fogbow`. macOS may ask for
 Files and Folders permission again. Allow access if you want Fogbow to open
 projects in those folders.
