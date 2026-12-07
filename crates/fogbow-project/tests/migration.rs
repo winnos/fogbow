@@ -159,6 +159,72 @@ fn unmarked_destination_is_parked_and_missing_entries_are_carried_over() {
 }
 
 #[test]
+fn review_r1_keeps_a_migrated_root_after_it_moves_behind_a_symlink() {
+    let roots = Roots::new();
+    roots.seed_old();
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    let moved = roots.sibling("moved-fogbow");
+    fs::write(roots.new.join("settings.json"), b"fogbow-era").unwrap();
+    fs::rename(&roots.new, &moved).unwrap();
+    symlink(&moved, &roots.new).unwrap();
+    let before = snapshot(&moved);
+
+    let outcome = roots.migrate();
+    assert!(matches!(outcome, Outcome::AlreadyPresent), "{outcome:?}");
+    assert_eq!(fs::read_link(&roots.new).unwrap(), moved);
+    assert_eq!(snapshot(&moved), before);
+    assert_eq!(
+        fs::read(roots.new.join("settings.json")).unwrap(),
+        b"fogbow-era"
+    );
+    roots.no_work_files();
+}
+
+#[test]
+fn review_r1_carries_an_adapter_from_a_parked_symlinked_root() {
+    let roots = Roots::new();
+    roots.seed_old();
+    let moved = roots.sibling("moved-fogbow");
+    fs::create_dir_all(moved.join("js-debug")).unwrap();
+    fs::write(moved.join("js-debug/adapter"), b"adapter").unwrap();
+    symlink("moved-fogbow", &roots.new).unwrap();
+    let before = snapshot(&moved);
+
+    let outcome = roots.migrate();
+    let Outcome::Migrated(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let parked = roots.sibling(&report.set_aside.unwrap());
+    assert_eq!(fs::read_link(&parked).unwrap(), Path::new("moved-fogbow"));
+    assert_eq!(
+        fs::read(roots.new.join("js-debug/adapter")).as_deref().ok(),
+        Some(b"adapter".as_slice())
+    );
+    assert_eq!(snapshot(&moved), before);
+    roots.no_work_files();
+}
+
+#[test]
+fn review_r2_carried_over_links_resolve_to_the_fogbow_copy() {
+    let roots = Roots::new();
+    roots.seed_old();
+    fs::create_dir(roots.old.join("shared")).unwrap();
+    roots.seed_new();
+    symlink("../Tempest/shared", roots.new.join("scratches")).unwrap();
+    symlink(roots.old.join("shared"), roots.new.join("absolute")).unwrap();
+
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    let shared = roots.new.join("shared").canonicalize().unwrap();
+    for name in ["scratches", "absolute"] {
+        assert_eq!(
+            roots.new.join(name).canonicalize().unwrap(),
+            shared,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn partial_staging_is_discarded_and_next_launch_is_idempotent() {
     let roots = Roots::new();
     roots.seed_old();

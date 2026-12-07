@@ -9,6 +9,7 @@ destination="${XDG_CACHE_HOME:-$HOME/Library/Caches}/fogbow/js-debug-$version"
 adapter="$destination/js-debug"
 
 if [ ! -f "$adapter/src/dapDebugServer.js" ]; then
+    printf '%s\n' 'Open Fogbow once to import data from the former app before installing js-debug.' >&2
     parent=$(dirname "$destination")
     mkdir -p "$parent"
     stage=$(mktemp -d "$parent/.js-debug.XXXXXX")

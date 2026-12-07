@@ -35,7 +35,7 @@ impl fmt::Display for LocateError {
         let paths: Vec<_> = checked.iter().map(|path| path.to_string_lossy()).collect();
         write!(
             f,
-            "vscode-js-debug was not found (checked: {}). Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Fogbow app-support folder, or set {JS_DEBUG_ENV}.",
+            "vscode-js-debug was not found (checked: {}). Open Fogbow once to import data from the former app before installing js-debug. Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Fogbow app-support folder, or set {JS_DEBUG_ENV}.",
             paths.join(", ")
         )
     }

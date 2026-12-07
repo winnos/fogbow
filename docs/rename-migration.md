@@ -12,7 +12,8 @@ first time. Changes made by Tempest after the copy stay in the old data.
 
 Fogbow copies each root independently before opening its stores. It keeps the
 old directories and their contents in place. Fogbow uses `.migration.json` to
-recognize a completed migration. With no Tempest root, Fogbow writes a marker
+recognize a completed migration, including when the Fogbow root is a symlink
+to the migrated directory. With no Tempest root, Fogbow writes a marker
 with `"source": null` so Tempest data appearing later will stay in its old root.
 
 A symlink you create from a Fogbow root to its Tempest counterpart deliberately
@@ -62,10 +63,12 @@ space or restore access to the old directory, then quit and reopen Fogbow.
 
 If a Fogbow root exists without a marker, Fogbow sets it aside as
 `Fogbow.before-migration-<unix-seconds>` when importing Tempest data. A numeric
-suffix distinguishes names that already exist. Fogbow carries over top-level
-entries missing from the Tempest copy, such as a debugger adapter installed
-before first launch. The marker records the saved directory and carried-over
-entries. Quit Fogbow before restoring individual files from the saved directory.
+suffix distinguishes names that already exist. Fogbow carries over missing
+top-level entries, such as a debugger adapter installed before first launch.
+If several attempts set aside data, Fogbow checks the saved directories newest
+first and keeps existing entries. A saved symlink to a Fogbow directory also
+provides carry-over entries. The marker records the saved directories and the
+entries carried over. Quit Fogbow before restoring files from a saved directory.
 
 ## Compatibility with the former name
 

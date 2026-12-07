@@ -343,7 +343,7 @@ impl<'a> Paths<'a> {
             if !fs::symlink_metadata(self.new)?.is_dir() {
                 return Err(io::Error::other("Migration destination is not a directory"));
             }
-            self.write_marker(self.new, None, ops, &Report::default(), &[], None)?;
+            self.write_marker(self.new, None, ops, &Report::default(), &[], &[])?;
             self.sync_directory(self.new, ops)?;
             self.finish_publication(ops)?;
             return Ok(if new_exists {
@@ -352,31 +352,24 @@ impl<'a> Paths<'a> {
                 Outcome::Fresh
             });
         };
-        let earlier_set_aside = if pending {
-            fs::symlink_metadata(&self.pending)
-                .ok()
-                .filter(|metadata| metadata.is_file())
-                .and_then(|_| fs::read(&self.pending).ok())
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|record| record["set_aside"].as_str().map(str::to_owned))
+        let mut set_asides = if pending {
+            self.read_set_asides()?
         } else {
-            None
+            Vec::new()
         };
-        self.write_pending(ops, earlier_set_aside.as_deref(), None)?;
+        self.write_pending(ops, &set_asides, None)?;
 
-        let mut report = Report {
-            set_aside: earlier_set_aside,
-            ..Report::default()
-        };
-        let result = self.copy_and_publish(&old, new_exists, ops, &mut report);
+        let mut report = Report::default();
+        let result = self.copy_and_publish(&old, new_exists, ops, &mut report, &mut set_asides);
         if let Err(error) = result {
             let _ = remove_staging(&self.staging);
             // The synced "copying" record already makes the failure retryable,
             // even if there is no space to update it with the error.
-            let _ = self.write_pending(ops, report.set_aside.as_deref(), Some(&error));
+            let _ = self.write_pending(ops, &set_asides, Some(&error));
             return Err(error);
         }
         self.finish_publication(ops)?;
+        report.set_aside = set_asides.into_iter().next();
         Ok(Outcome::Migrated(report))
     }
 
@@ -410,11 +403,19 @@ impl<'a> Paths<'a> {
 
     fn top_up(&self, old: &Path, ops: &dyn Ops, marker: &mut Value) -> io::Result<()> {
         let new = self.new.canonicalize()?;
+        if new.starts_with(old) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Migration source overlaps a destination",
+            ));
+        }
         let skips = marker["skipped"]
             .as_array()
-            .expect("marker has skipped entries");
+            .expect("marker has skipped entries")
+            .clone();
+        let mut recorded = skips.clone();
         let mut remaining = Vec::new();
-        for skip in skips {
+        for skip in &skips {
             let Some(relative) = skip["path"].as_str().map(Path::new) else {
                 remaining.push(skip.clone());
                 continue;
@@ -425,6 +426,7 @@ impl<'a> Paths<'a> {
             }
             let target = new.join(relative);
             if present(&target)? {
+                remaining.retain(|entry| entry["path"] != skip["path"]);
                 continue;
             }
             let stage = tempfile::tempdir_in(self.parent)?;
@@ -432,6 +434,7 @@ impl<'a> Paths<'a> {
             let mut report = Report::default();
             let mut walk = Walk {
                 old,
+                legacy: None,
                 new_final: &new,
                 ops,
                 report: &mut report,
@@ -442,30 +445,65 @@ impl<'a> Paths<'a> {
                 ops.sync(&restore_metadata(&path, &metadata)?, &path)?;
             }
             if present(&staged)? {
+                // Keep the parent skip until publication is durable. If a
+                // retry finds the parent present, it still has the child skips.
+                if merge_skips(&mut recorded, skipped_entries(&report)) {
+                    self.write_top_up_skips(marker, &recorded, ops)?;
+                }
                 match rename_exclusive(&staged, &target) {
                     Ok(()) => {
                         self.sync_directory(target.parent().expect("retry target parent"), ops)?;
-                        remaining.extend(skipped_entries(&report));
+                        remaining.retain(|entry| entry["path"] != skip["path"]);
+                        merge_skips(&mut remaining, skipped_entries(&report));
                     }
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                     Err(error) => return Err(error),
                 }
             } else {
-                remaining.extend(skipped_entries(&report));
+                merge_skips(&mut remaining, skipped_entries(&report));
             }
         }
-        if &remaining != skips {
-            marker["skipped"] = json!(remaining);
-            write_json(&self.new.join(MARKER), marker)?;
-            self.sync_directory(self.new, ops)?;
+        if remaining != recorded {
+            self.write_top_up_skips(marker, &remaining, ops)?;
         }
         Ok(())
+    }
+
+    fn write_top_up_skips(
+        &self,
+        marker: &mut Value,
+        skips: &[Value],
+        ops: &dyn Ops,
+    ) -> io::Result<()> {
+        marker["skipped"] = json!(skips);
+        write_json(&self.new.join(MARKER), marker)?;
+        self.sync_directory(self.new, ops)
+    }
+
+    fn read_set_asides(&self) -> io::Result<Vec<String>> {
+        let record = fs::symlink_metadata(&self.pending)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .and_then(|_| fs::read(&self.pending).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default();
+        let names = match record["set_asides"].as_array() {
+            Some(names) => names.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+            None => record["set_aside"].as_str().into_iter().collect(),
+        };
+        let mut set_asides = Vec::new();
+        for name in names {
+            if self.valid_set_aside(name) && present(&self.parent.join(name))? {
+                set_asides.push(name.to_owned());
+            }
+        }
+        Ok(set_asides)
     }
 
     fn write_pending(
         &self,
         ops: &dyn Ops,
-        set_aside: Option<&str>,
+        set_asides: &[String],
         error: Option<&io::Error>,
     ) -> io::Result<()> {
         write_json(
@@ -474,7 +512,8 @@ impl<'a> Paths<'a> {
                 "state": if error.is_some() { "failed" } else { "copying" },
                 "source": self.old.to_string_lossy(),
                 "time": epoch_seconds(ops.now()),
-                "set_aside": set_aside,
+                "set_aside": set_asides.first(),
+                "set_asides": set_asides,
                 "error": error.map(ToString::to_string),
             }),
         )?;
@@ -484,9 +523,10 @@ impl<'a> Paths<'a> {
     fn copy_and_publish(
         &self,
         old: &Path,
-        set_aside: bool,
+        park_destination: bool,
         ops: &dyn Ops,
         report: &mut Report,
+        set_asides: &mut Vec<String>,
     ) -> io::Result<()> {
         let started = Instant::now();
         remove_staging(&self.staging)?;
@@ -497,6 +537,7 @@ impl<'a> Paths<'a> {
             .join(self.new.file_name().expect("validated migration root name"));
         let mut walk = Walk {
             old,
+            legacy: None,
             new_final: &new_final,
             ops,
             report,
@@ -504,7 +545,7 @@ impl<'a> Paths<'a> {
         };
         walk.directory(old, &self.staging, fs::metadata(old)?)?;
         walk.report.rekeyed = rekey_scratches(&self.staging, old, &new_final, ops)?;
-        let parked = if set_aside {
+        let parked = if park_destination {
             let mut name = format!(
                 "{}.before-migration-{}",
                 self.name,
@@ -521,19 +562,19 @@ impl<'a> Paths<'a> {
             None
         };
         if let Some(name) = &parked {
-            self.write_pending(ops, Some(name), None)?;
-            rename_exclusive(self.new, &self.parent.join(name))?;
+            set_asides.insert(0, name.clone());
+            let park = self
+                .write_pending(ops, set_asides, None)
+                .and_then(|()| rename_exclusive(self.new, &self.parent.join(name)));
+            if let Err(error) = park {
+                set_asides.remove(0);
+                return Err(error);
+            }
         }
         let result = (|| {
             let mut carried_over = Vec::new();
-            for name in parked.iter().chain(walk.report.set_aside.iter()) {
-                self.carry_over(
-                    name,
-                    &new_final,
-                    ops,
-                    &mut walk.directories,
-                    &mut carried_over,
-                )?;
+            for name in set_asides.iter() {
+                self.carry_over(name, &mut walk, &mut carried_over)?;
             }
             walk.report.elapsed = started.elapsed();
             self.write_marker(
@@ -542,7 +583,7 @@ impl<'a> Paths<'a> {
                 ops,
                 walk.report,
                 &carried_over,
-                parked.as_deref(),
+                set_asides,
             )?;
             for (path, metadata) in walk.directories.into_iter().rev() {
                 ops.sync(&restore_metadata(&path, &metadata)?, &path)?;
@@ -553,47 +594,47 @@ impl<'a> Paths<'a> {
             if let Some(name) = parked {
                 let parked = self.parent.join(&name);
                 if let Err(restore) = rename_exclusive(&parked, self.new) {
-                    report.set_aside = Some(name);
                     return Err(io::Error::other(format!(
                         "{error}; could not restore the failed session from {}: {restore}",
                         parked.display()
                     )));
                 }
+                set_asides.remove(0);
             }
             return Err(error);
-        }
-        if parked.is_some() {
-            report.set_aside = parked;
         }
         report.elapsed = started.elapsed();
         Ok(())
     }
 
+    fn valid_set_aside(&self, name: &str) -> bool {
+        Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name)
+            && ["before-migration", "after-failed-migration"]
+                .iter()
+                .any(|kind| name.starts_with(&format!("{}.{kind}-", self.name)))
+    }
+
     fn carry_over(
         &self,
         name: &str,
-        new_final: &Path,
-        ops: &dyn Ops,
-        directories: &mut Vec<(PathBuf, Metadata)>,
+        migration: &mut Walk<'_>,
         carried_over: &mut Vec<String>,
     ) -> io::Result<()> {
-        if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name)
-            || !["before-migration", "after-failed-migration"]
-                .iter()
-                .any(|kind| name.starts_with(&format!("{}.{kind}-", self.name)))
-        {
-            return Ok(());
-        }
         let parked = self.parent.join(name);
-        if !fs::symlink_metadata(&parked).is_ok_and(|metadata| metadata.is_dir()) {
+        if !fs::metadata(&parked).is_ok_and(|metadata| metadata.is_dir()) {
             return Ok(());
         }
         let parked = parked.canonicalize()?;
+        let staging = self.staging.canonicalize()?;
+        if staging.starts_with(&parked) || parked.starts_with(staging) {
+            return Ok(());
+        }
         let mut report = Report::default();
         let mut walk = Walk {
             old: &parked,
-            new_final,
-            ops,
+            legacy: Some(migration.old),
+            new_final: migration.new_final,
+            ops: migration.ops,
             report: &mut report,
             directories: Vec::new(),
         };
@@ -608,7 +649,7 @@ impl<'a> Paths<'a> {
                 }
             }
         }
-        directories.extend(walk.directories);
+        migration.directories.extend(walk.directories);
         carried_over.sort();
         Ok(())
     }
@@ -620,7 +661,7 @@ impl<'a> Paths<'a> {
         ops: &dyn Ops,
         report: &Report,
         carried_over: &[String],
-        parked: Option<&str>,
+        set_asides: &[String],
     ) -> io::Result<()> {
         let changed: Vec<_> = report
             .changed_during_copy
@@ -640,7 +681,8 @@ impl<'a> Paths<'a> {
                 "skipped": skipped_entries(report).collect::<Vec<_>>(),
                 "changed_during_copy": changed,
                 "rekeyed": report.rekeyed,
-                "set_aside": parked.or(report.set_aside.as_deref()),
+                "set_aside": set_asides.first(),
+                "set_asides": set_asides,
                 "carried_over": carried_over,
             }),
         )
@@ -652,6 +694,16 @@ fn skipped_entries(report: &Report) -> impl Iterator<Item = Value> {
         .skipped
         .iter()
         .map(|(path, reason)| json!({ "path": path.to_string_lossy(), "reason": reason }))
+}
+
+fn merge_skips(skips: &mut Vec<Value>, additions: impl Iterator<Item = Value>) -> bool {
+    let before = skips.len();
+    for addition in additions {
+        if !skips.iter().any(|skip| skip["path"] == addition["path"]) {
+            skips.push(addition);
+        }
+    }
+    skips.len() != before
 }
 
 fn regular_parents(root: &Path, relative: &Path) -> io::Result<bool> {
@@ -744,7 +796,7 @@ fn present(path: &Path) -> io::Result<bool> {
 }
 
 fn has_marker(root: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(root) {
+    match fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => match fs::symlink_metadata(root.join(MARKER)) {
             Ok(marker) => Ok(marker.is_file()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
@@ -793,6 +845,7 @@ fn lock_current(path: &Path) -> io::Result<File> {
 
 struct Walk<'a> {
     old: &'a Path,
+    legacy: Option<&'a Path>,
     new_final: &'a Path,
     ops: &'a dyn Ops,
     report: &'a mut Report,
@@ -851,7 +904,10 @@ impl Walk<'_> {
             match fs::read_link(source) {
                 Ok(text) => {
                     let dir = source.parent().expect("link parent");
-                    symlink(plan_link(self.old, self.new_final, dir, &text), target)?;
+                    symlink(
+                        plan_link(self.old, self.legacy, self.new_final, dir, &text),
+                        target,
+                    )?;
                     self.report.entries += 1;
                 }
                 Err(error) => self.skip(source, error),
@@ -964,14 +1020,28 @@ fn copy_decision(before: &Metadata, after: Option<&Metadata>, retried: bool) -> 
     }
 }
 
-fn plan_link(old: &Path, new: &Path, directory: &Path, text: &Path) -> PathBuf {
+fn plan_link(
+    old: &Path,
+    legacy: Option<&Path>,
+    new: &Path,
+    directory: &Path,
+    text: &Path,
+) -> PathBuf {
     if text.is_absolute() {
-        if let Ok(relative) = resolve_existing(text).strip_prefix(old) {
-            return new.join(relative);
+        let resolved = resolve_existing(text);
+        for root in legacy.into_iter().chain([old]) {
+            if let Ok(relative) = resolved.strip_prefix(root) {
+                return new.join(relative);
+            }
         }
     } else if let Ok(resolved) = directory.join(text).canonicalize()
         && let Ok(relative_dir) = directory.strip_prefix(old)
     {
+        if let Some(legacy) = legacy
+            && let Ok(relative) = resolved.strip_prefix(legacy)
+        {
+            return new.join(relative);
+        }
         let candidate = new.join(relative_dir).join(text);
         if let Ok(relative) = resolved.strip_prefix(old) {
             let target = new.join(relative);
@@ -1246,6 +1316,150 @@ mod tests {
     }
 
     #[test]
+    fn review_r3_recovers_both_set_asides_after_a_second_interruption() {
+        struct InterruptedPublication;
+        impl Ops for InterruptedPublication {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
+                copy_bytes(source, target)
+            }
+
+            fn now(&self) -> SystemTime {
+                UNIX_EPOCH + Duration::from_secs(2)
+            }
+
+            fn publish(&self, _: &Path, new: &Path) -> io::Result<()> {
+                let pending = fs::read(new.with_file_name(".Fogbow.migration-pending.json"))?;
+                let pending: Value = serde_json::from_slice(&pending)?;
+                assert_eq!(
+                    pending["set_asides"],
+                    json!(["Fogbow.before-migration-2", "Fogbow.before-migration-1"])
+                );
+                // Simulate losing the rollback slot while the new root is parked.
+                fs::create_dir(new)?;
+                Err(ErrorKind::AlreadyExists.into())
+            }
+        }
+
+        let roots = Roots::new();
+        let first_name = "Fogbow.before-migration-1";
+        let second_name = "Fogbow.before-migration-2";
+        let first = roots.new.with_file_name(first_name);
+        let second = roots.new.with_file_name(second_name);
+        fs::create_dir(&first).unwrap();
+        fs::write(first.join("first-only"), b"first").unwrap();
+        fs::write(first.join("overlap"), b"older").unwrap();
+        let paths = roots.paths();
+        write_json(
+            &paths.pending,
+            &json!({"state": "copying", "set_aside": first_name}),
+        )
+        .unwrap();
+        fs::create_dir(&roots.new).unwrap();
+        fs::write(roots.new.join("second-only"), b"second").unwrap();
+        fs::write(roots.new.join("overlap"), b"newer").unwrap();
+        let old_before = snapshot(&roots.old);
+        let first_before = snapshot(&first);
+        let second_before = snapshot(&roots.new);
+
+        let outcome = migrate_root_with(&roots.old, &roots.new, &InterruptedPublication);
+        assert!(
+            matches!(&outcome, Outcome::Failed(error) if error.to_string().contains("could not restore")),
+            "{outcome:?}"
+        );
+        fs::remove_dir(&roots.new).unwrap();
+
+        let outcome = migrate_root(&roots.old, &roots.new);
+        assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+        assert_eq!(
+            fs::read(roots.new.join("first-only")).as_deref().ok(),
+            Some(b"first".as_slice())
+        );
+        assert_eq!(fs::read(roots.new.join("second-only")).unwrap(), b"second");
+        assert_eq!(fs::read(roots.new.join("overlap")).unwrap(), b"newer");
+        assert_eq!(
+            paths.marker().unwrap().unwrap()["set_asides"],
+            json!([second_name, first_name])
+        );
+        assert_eq!(snapshot(&first), first_before);
+        assert_eq!(snapshot(&second), second_before);
+        assert_eq!(snapshot(&roots.old), old_before);
+    }
+
+    #[test]
+    fn review_r4_retries_a_child_after_interruption_following_top_up_publication() {
+        struct InterruptTopUp<'a>(&'a Path, Cell<bool>);
+        impl Ops for InterruptTopUp<'_> {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
+                if target.ends_with("child") {
+                    return Err(CopyError::Source(ErrorKind::PermissionDenied.into()));
+                }
+                copy_bytes(source, target)
+            }
+
+            fn sync(&self, file: &File, path: &Path) -> io::Result<()> {
+                if path.canonicalize()? == self.0
+                    && path.join("nested/healthy").is_file()
+                    && !self.1.replace(true)
+                {
+                    return Err(io::Error::other("interrupted after top-up publication"));
+                }
+                file.sync_all()
+            }
+        }
+
+        let roots = Roots::new();
+        // A special entry produces the same parent skip as an unreadable directory.
+        let nested = roots.old.join("nested");
+        drop(std::os::unix::net::UnixListener::bind(&nested).unwrap());
+        let outcome = migrate_root(&roots.old, &roots.new);
+        let Outcome::Migrated(report) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(report.skipped[0].0, Path::new("nested"));
+        fs::remove_file(&nested).unwrap();
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("child"), b"child").unwrap();
+        fs::write(nested.join("healthy"), b"healthy").unwrap();
+        let before = snapshot(&roots.old);
+
+        let destination = roots.new.canonicalize().unwrap();
+        let outcome = migrate_root_with(
+            &roots.old,
+            &roots.new,
+            &InterruptTopUp(&destination, Cell::new(false)),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Failed(error) if error.to_string() == "interrupted after top-up publication"),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            fs::read(roots.new.join("nested/healthy")).unwrap(),
+            b"healthy"
+        );
+        assert!(!roots.new.join("nested/child").exists());
+        let marker = roots.paths().marker().unwrap().unwrap();
+        assert!(
+            marker["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skip| { skip["path"] == "nested/child" })
+        );
+
+        let outcome = migrate_root(&roots.old, &roots.new);
+        assert!(matches!(outcome, Outcome::AlreadyPresent), "{outcome:?}");
+        assert_eq!(
+            fs::read(roots.new.join("nested/child")).as_deref().ok(),
+            Some(b"child".as_slice())
+        );
+        assert_eq!(
+            roots.paths().marker().unwrap().unwrap()["skipped"],
+            json!([])
+        );
+        assert_eq!(snapshot(&roots.old), before);
+    }
+
+    #[test]
     fn syncs_copied_files_and_directories_before_committing_the_marker() {
         struct SyncTrace {
             events: std::cell::RefCell<Vec<String>>,
@@ -1470,7 +1684,7 @@ mod tests {
         ];
         for (new, text, expected) in cases {
             assert_eq!(
-                plan_link(&old, new, &old, &text),
+                plan_link(&old, None, new, &old, &text),
                 expected,
                 "{}",
                 text.display()
