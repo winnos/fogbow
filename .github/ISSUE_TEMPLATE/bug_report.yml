@@ -1,0 +1,63 @@
+name: Bug report
+description: Report something in Tempest that does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tempest is a pre-release that is built from source, so please include the commit you built.
+        Do not report security vulnerabilities here. Report them privately, as described in SECURITY.md.
+  - type: input
+    id: commit
+    attributes:
+      label: Tempest commit
+      description: The output of `git rev-parse --short HEAD` in the checkout you built.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "15.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: chip
+    attributes:
+      label: Chip
+      options:
+        - Apple silicon
+        - Intel (unverified platform)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, starting from opening a project. Name the project or fixture if it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: Terminal output, crash reports or screenshots. Remove tokens, passwords and private paths first.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and did not find this bug.
+          required: true
