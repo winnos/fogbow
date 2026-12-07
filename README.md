@@ -1,4 +1,4 @@
-<h1 align="center"><img src="crates/tempest-ui/assets/brand/tempest-app-icon.svg" width="56" valign="middle" alt=""> Tempest</h1>
+<h1 align="center"><img src="crates/tempest-ui/assets/brand/fogbow-app-icon.svg" width="56" valign="middle" alt=""> Tempest</h1>
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat" alt="License MIT OR Apache-2.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS-555555?style=flat" alt="Platform macOS">

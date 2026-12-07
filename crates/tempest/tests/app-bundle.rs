@@ -39,7 +39,7 @@ fn run(command: &mut Command) -> Output {
 fn make_icon(output_dir: &Path) {
     let root = repo();
     assert!(
-        root.join("crates/tempest-ui/assets/brand/tempest-app-icon.svg")
+        root.join("crates/tempest-ui/assets/brand/fogbow-app-icon.svg")
             .is_file()
     );
     run(Command::new(root.join("scripts/make-icon.sh")).arg(output_dir));

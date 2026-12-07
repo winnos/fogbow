@@ -116,7 +116,7 @@ icons!(
 
 const BRAND_ASSETS: &[(&str, &[u8])] = &[(
     BRAND_MARK_PATH,
-    include_bytes!("../assets/brand/tempest-mark.svg"),
+    include_bytes!("../assets/brand/fogbow-mark.svg"),
 )];
 
 pub struct Assets;
@@ -200,7 +200,8 @@ mod tests {
 
     #[test]
     fn brand_mark_is_embedded_and_recorded() {
-        let embedded = Assets.load(BRAND_MARK_PATH).unwrap().unwrap();
+        let mark_path = "brand/fogbow-mark.svg";
+        let embedded = Assets.load(mark_path).unwrap().unwrap();
         assert!(
             std::str::from_utf8(&embedded)
                 .unwrap()
@@ -208,31 +209,20 @@ mod tests {
         );
         assert_eq!(
             Assets.list("brand/").unwrap(),
-            [SharedString::from(BRAND_MARK_PATH)]
+            [SharedString::from(mark_path)]
         );
 
         let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        let fogbow_mark_path = "brand/fogbow-mark.svg";
         for path in [
-            BRAND_MARK_PATH,
-            "brand/tempest-mark-color.svg",
-            "brand/tempest-wordmark.svg",
-            "brand/tempest-app-icon.svg",
-            fogbow_mark_path,
+            mark_path,
             "brand/fogbow-mark-color.svg",
             "brand/fogbow-wordmark.svg",
             "brand/fogbow-app-icon.svg",
         ] {
             let bytes = std::fs::read(assets_dir.join(path))
                 .unwrap_or_else(|error| panic!("{path}: {error}"));
-            if path == BRAND_MARK_PATH {
+            if path == mark_path {
                 assert_eq!(embedded.as_ref(), bytes.as_slice());
-            } else if path == fogbow_mark_path {
-                assert!(
-                    std::str::from_utf8(&bytes)
-                        .unwrap()
-                        .contains("currentColor")
-                );
             }
             let actual = format!("{:x}", Sha256::digest(bytes));
             assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
