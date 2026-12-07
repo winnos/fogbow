@@ -33,4 +33,30 @@ mod tests {
             assert_eq!(resolve(Some(action), Some(true)), DoubleClick::Delegate);
         }
     }
+
+    #[test]
+    fn every_modern_preference_delegates_whatever_the_legacy_preference_says() {
+        for action in ["Maximize", "Fill", "Minimize", "None"] {
+            for legacy in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    resolve(Some(action), legacy),
+                    DoubleClick::Delegate,
+                    "{action} with legacy {legacy:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unrecognised_modern_preference_delegates_instead_of_falling_back_to_legacy() {
+        for action in ["", "Zoom", "maximize", "minimize", "Minimise", "FullScreen"] {
+            for legacy in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    resolve(Some(action), legacy),
+                    DoubleClick::Delegate,
+                    "{action:?} with legacy {legacy:?}"
+                );
+            }
+        }
+    }
 }
