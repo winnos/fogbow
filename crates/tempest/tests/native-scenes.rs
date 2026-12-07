@@ -625,6 +625,17 @@ fn sigterm_reaps_a_running_agent() {
 }
 
 #[test]
+fn agent_chat_diff_scene_submits_a_ready_frame() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent-chat-sample");
+    let mut scene = Scene::start_fixture("agent-chat-diff-tab", &sample);
+    scene.wait_ready();
+}
+
+#[test]
 fn breakpoint_scene_roots_outlive_the_ready_line() {
     let Some(mut scene) = Scene::start("gutter-breakpoint-kinds") else {
         return;

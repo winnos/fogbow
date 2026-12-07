@@ -5244,6 +5244,46 @@ pub const SCENES: &[Scene] = &[
             Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Sessions),
         ],
     },
+    Scene {
+        name: "agent-chat-permission-edit",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::PermissionEdit),
+        ],
+    },
+    Scene {
+        name: "agent-chat-permission-command",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::PermissionCommand),
+        ],
+    },
+    Scene {
+        name: "agent-chat-diff-tab",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::DiffTab),
+        ],
+    },
+    Scene {
+        name: "agent-chat-mention",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Mention),
+        ],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.

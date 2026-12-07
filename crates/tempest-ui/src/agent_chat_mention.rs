@@ -45,7 +45,7 @@ pub(crate) struct Mention {
     root: PathBuf,
     token: Token,
     index: Option<Arc<Files>>,
-    popup: Popup,
+    pub(crate) popup: Popup,
     requested: Option<String>,
     task: Option<Task<()>>,
 }

@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}
+{"type":"control_request","request_id":"edit-fixture-01","request":{"subtype":"can_use_tool","tool_name":"Edit","tool_use_id":"toolu_fixture_01","input":{"file_path":"{ROOT}/src/lib.rs","old_string":"    format!(\"Hello, {name}!\")","new_string":"    let name = name.trim();\n    let name = if name.is_empty() { \"friend\" } else { name };\n    format!(\"Hello, {name}!\")"}}}

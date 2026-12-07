@@ -21,4 +21,8 @@ for line in sys.stdin:
         }), flush=True)
     elif message["type"] == "user":
         for record in Path(script).read_text().splitlines():
-            print(record, flush=True)
+            event = json.loads(record)
+            path = event.get("request", {}).get("input", {}).get("file_path")
+            if path:
+                event["request"]["input"]["file_path"] = path.replace("{ROOT}", os.getcwd())
+            print(json.dumps(event), flush=True)

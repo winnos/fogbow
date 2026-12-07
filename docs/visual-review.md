@@ -2373,3 +2373,11 @@ the passed icon on `greets_the_given_name`, and the failed icon on
 | `agent-chat-busy` | Squall Light | Partial text, the static Working row, Stop and the busy status-bar tint are visible. | pending-manager |
 | `agent-chat-sessions` | Squall Dark | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |
 | `agent-chat-sessions` | Squall Light | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |
+| `agent-chat-permission-edit` | Squall Dark | The held edit shows its inline diff and Accept, Reject and Open Diff. | pending-manager |
+| `agent-chat-permission-edit` | Squall Light | The held edit shows its inline diff and Accept, Reject and Open Diff. | pending-manager |
+| `agent-chat-permission-command` | Squall Dark | The command card shows the proposed command and Allow and Reject. | pending-manager |
+| `agent-chat-permission-command` | Squall Light | The command card shows the proposed command and Allow and Reject. | pending-manager |
+| `agent-chat-diff-tab` | Squall Dark | The editor shows the proposed edit in a diff tab with Accept and Reject. | pending-manager |
+| `agent-chat-diff-tab` | Squall Light | The editor shows the proposed edit in a diff tab with Accept and Reject. | pending-manager |
+| `agent-chat-mention` | Squall Dark | The file picker opens above the composer after typing @. | pending-manager |
+| `agent-chat-mention` | Squall Light | The file picker opens above the composer after typing @. | pending-manager |

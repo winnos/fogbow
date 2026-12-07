@@ -186,8 +186,29 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     let pid = fs::read_to_string(bin.join("claude.pid")).ok();
     assert_eq!(
         pid.is_some(),
-        matches!(kind, AgentChatScene::Busy | AgentChatScene::Sessions)
+        matches!(
+            kind,
+            AgentChatScene::Busy
+                | AgentChatScene::Sessions
+                | AgentChatScene::PermissionEdit
+                | AgentChatScene::PermissionCommand
+                | AgentChatScene::DiffTab
+        )
     );
+    if matches!(
+        kind,
+        AgentChatScene::PermissionEdit | AgentChatScene::DiffTab
+    ) {
+        assert_eq!(
+            fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+            include_str!("../../../fixtures/agent-chat-sample/src/lib.rs")
+        );
+    }
+    if kind == AgentChatScene::Mention {
+        let menu = visual.debug_bounds("agent-chat-mentions").unwrap();
+        let composer = visual.debug_bounds("agent-chat-composer").unwrap();
+        assert!(menu.bottom() <= composer.top());
+    }
     visual.run_until_parked();
     assert!(
         !text.rendered_home.load(Ordering::Relaxed),
@@ -304,6 +325,71 @@ fn sessions_scene_reaches_idle_with_a_running_and_read_only_session() {
                 "agent-chat-session-readme-examples",
                 "agent-chat-session-read-only",
                 "agent-chat-session-busy",
+            ],
+        );
+    }
+}
+
+#[test]
+fn edit_permission_scene_reaches_idle_with_the_file_unchanged() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-permission-edit",
+            AgentChatScene::PermissionEdit,
+            appearance,
+            &[
+                "agent-chat-card-diff-1",
+                "agent-chat-accept-1",
+                "agent-chat-reject-1",
+                "agent-chat-open-diff-1",
+            ],
+        );
+    }
+}
+
+#[test]
+fn command_permission_scene_reaches_idle_with_the_request_held() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-permission-command",
+            AgentChatScene::PermissionCommand,
+            appearance,
+            &[
+                "agent-chat-card-pending-1",
+                "agent-chat-allow-1",
+                "agent-chat-reject-1",
+            ],
+        );
+    }
+}
+
+#[test]
+fn diff_tab_scene_reaches_idle_with_the_proposal_open() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-diff-tab",
+            AgentChatScene::DiffTab,
+            appearance,
+            &[
+                "diff-viewport",
+                "agent-chat-diff-accept-1",
+                "agent-chat-diff-reject-1",
+            ],
+        );
+    }
+}
+
+#[test]
+fn mention_scene_reaches_idle_with_project_files_above_the_composer() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-chat-mention",
+            AgentChatScene::Mention,
+            appearance,
+            &[
+                "agent-chat-mentions",
+                "agent-chat-mention-src/lib.rs",
+                "agent-chat-composer",
             ],
         );
     }

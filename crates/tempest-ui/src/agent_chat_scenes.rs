@@ -11,10 +11,11 @@ use crate::{
     state::{
         agent_chat::{
             store::Store,
-            transcript::{Session, Status},
+            transcript::{CardStatus, Content, RequestStatus, Session, Status},
         },
         agent_chat_scenes::AgentChatScene,
         dock::ToolWindowId,
+        git_view::DiffBase,
         settings,
     },
 };
@@ -157,6 +158,13 @@ impl Foundation {
             AgentChatScene::Conversation => self.arrange_agent_chat_saved(CONVERSATION, window, cx),
             AgentChatScene::Busy => self.arrange_agent_chat_turn("Update the greeting", window, cx),
             AgentChatScene::Sessions => self.arrange_agent_chat_sessions(window, cx),
+            AgentChatScene::PermissionEdit | AgentChatScene::DiffTab => {
+                self.arrange_agent_chat_permission(kind, ToolKind::Edit, window, cx)
+            }
+            AgentChatScene::PermissionCommand => {
+                self.arrange_agent_chat_permission(kind, ToolKind::Run, window, cx)
+            }
+            AgentChatScene::Mention => self.arrange_agent_chat_mention(window, cx),
             _ => false,
         };
         if ready {
@@ -214,12 +222,97 @@ impl Foundation {
                 && active.conversation.session.open_tail().is_some()
                 && active.conversation.settled();
         }
-        if self.agent_launch_config().is_some() {
+        self.start_agent_chat_scene_turn(prompt, window, cx);
+        false
+    }
+
+    fn start_agent_chat_scene_turn(
+        &mut self,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_chat.active.conversation.session.status == Status::Idle
+            && self.agent_launch_config().is_some()
+        {
             self.focus_agent_chat_composer(window, cx);
             self.replace_text_in_range(None, prompt, window, cx);
             self.send_agent_chat_prompt(window, cx);
             self.hold_scene_caret(cx);
         }
-        false
+    }
+
+    fn arrange_agent_chat_permission(
+        &mut self,
+        kind: AgentChatScene,
+        tool: ToolKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.start_agent_chat_scene_turn(
+            match tool {
+                ToolKind::Edit => "Update the greeting for blank names",
+                _ => "Run the greeting tests",
+            },
+            window,
+            cx,
+        );
+        let active = &self.agent_chat.active;
+        let session = &active.conversation.session;
+        let Some((index, _)) = session.items().iter().enumerate().find(|(_, item)| {
+            matches!(item.content, Content::Card {
+                kind,
+                status: CardStatus::Request(RequestStatus::Pending),
+                ..
+            } if kind == tool)
+        }) else {
+            return false;
+        };
+        if tool == ToolKind::Run {
+            return true;
+        }
+        let row = session.dropped() + index;
+        if !matches!(
+            active.conversation.previews.get(&row),
+            Some(crate::agent_chat_cards::Preview::Ready(Ok(_)))
+        ) {
+            return false;
+        }
+        if kind == AgentChatScene::DiffTab
+            && !self
+                .documents
+                .active()
+                .and_then(|doc| doc.diff())
+                .is_some_and(|diff| {
+                    diff.base
+                        == (DiffBase::AgentProposal {
+                            session: active.parse_owner,
+                            row,
+                        })
+                })
+        {
+            let id = active.id.clone();
+            self.open_agent_proposal(&id, row, window, cx);
+            return false;
+        }
+        true
+    }
+
+    fn arrange_agent_chat_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.agent_launch_config().is_none() {
+            return false;
+        }
+        if !self.agent_chat_composer_focused() {
+            self.focus_agent_chat_composer(window, cx);
+        }
+        if self.agent_chat.composer.input.text().is_empty() {
+            self.replace_text_in_range(None, "@", window, cx);
+            self.hold_scene_caret(cx);
+        }
+        self.agent_chat
+            .composer
+            .mention
+            .as_ref()
+            .is_some_and(|mention| mention.popup.state() == crate::state::popup::ListState::Results)
     }
 }

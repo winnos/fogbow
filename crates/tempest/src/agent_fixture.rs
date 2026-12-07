@@ -25,6 +25,12 @@ pub fn stage(directory: &Path, root: &Path, kind: AgentChatScene) -> io::Result<
             AgentChatScene::Busy | AgentChatScene::Sessions => {
                 include_str!("agent_fixture/busy.ndjson")
             }
+            AgentChatScene::PermissionEdit | AgentChatScene::DiffTab => {
+                include_str!("agent_fixture/permission-edit.ndjson")
+            }
+            AgentChatScene::PermissionCommand => {
+                include_str!("agent_fixture/permission-command.ndjson")
+            }
             _ => "",
         };
         fs::write(bin.join("scenario.ndjson"), scenario)?;
