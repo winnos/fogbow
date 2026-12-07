@@ -1,0 +1,20 @@
+[package]
+name = "fogbow-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-process = { path = "../fogbow-process" }
+fogbow-diff = { path = "../fogbow-diff" }
+fogbow-history = { path = "../fogbow-history" }
+fogbow-project = { path = "../fogbow-project" }
+tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+notify = "=8.2.2"
+
+[dev-dependencies]
+libc.workspace = true

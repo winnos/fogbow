@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 iconset="$stage/AppIcon.iconset"
 mkdir -- "$iconset"
-svg=crates/tempest-ui/assets/brand/fogbow-app-icon.svg
+svg=crates/fogbow-ui/assets/brand/fogbow-app-icon.svg
 
 write_icon() {
     local px=$1 png=$2 actual

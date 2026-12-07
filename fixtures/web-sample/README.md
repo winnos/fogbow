@@ -1,4 +1,4 @@
-# Tempest web fixtures
+# Fogbow web fixtures
 
 Run `fixtures/web-sample/prepare.sh` from the repository root. It uses npm to install the three
 locked projects locally and Python 3 to generate the ignored sample files under `perf/`. Node.js
@@ -8,8 +8,8 @@ After preparation, run the probes offline from the repository root. `--nocapture
 observations and the skip message when a fixture is unprepared.
 
 ```sh
-cargo test --offline -p tempest-lsp --test web-fixture-contracts -- --nocapture
-cargo test --offline -p tempest-format --test stylelint-contracts -- --nocapture
+cargo test --offline -p fogbow-lsp --test web-fixture-contracts -- --nocapture
+cargo test --offline -p fogbow-format --test stylelint-contracts -- --nocapture
 ```
 
 | Project | Direct package | Version | License |

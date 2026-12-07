@@ -1,0 +1,57 @@
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::{Path, PathBuf, absolute};
+
+pub const JS_DEBUG_ENV: &str = "FOGBOW_JS_DEBUG";
+const SERVER: &str = "src/dapDebugServer.js";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsDebug {
+    pub directory: PathBuf,
+    pub server: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum LocateError {
+    NotFound { checked: Vec<PathBuf> },
+}
+
+impl fmt::Display for LocateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::NotFound { checked } = self;
+        let paths: Vec<_> = checked.iter().map(|path| path.to_string_lossy()).collect();
+        write!(
+            f,
+            "vscode-js-debug was not found (checked: {}). Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Fogbow app-support folder, or set {JS_DEBUG_ENV}.",
+            paths.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for LocateError {}
+
+pub fn locate(
+    explicit: Option<&Path>,
+    env: Option<&OsStr>,
+    app_support: &Path,
+) -> Result<JsDebug, LocateError> {
+    let fallback = app_support.join("js-debug");
+    let env = env.filter(|value| !value.is_empty()).map(Path::new);
+    let mut checked = Vec::new();
+    for candidate in [explicit, env, Some(fallback.as_path())]
+        .into_iter()
+        .flatten()
+    {
+        let server = candidate.join(SERVER);
+        if server.is_file()
+            && let Ok(directory) = absolute(candidate)
+        {
+            return Ok(JsDebug {
+                server: directory.join(SERVER),
+                directory,
+            });
+        }
+        checked.push(server);
+    }
+    Err(LocateError::NotFound { checked })
+}

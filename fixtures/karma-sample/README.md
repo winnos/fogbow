@@ -22,4 +22,4 @@ system Chrome or Chromium in headless mode. Preparation downloads no browsers.
 
 The lockfile also contains transitive packages under Apache-2.0,
 BlueOak-1.0.0, BSD-2-Clause, BSD-3-Clause, CC-BY-4.0, ISC, MIT-0 and PSF-2.0.
-These fixture dependencies are never linked or distributed with Tempest.
+These fixture dependencies are never linked or distributed with Fogbow.

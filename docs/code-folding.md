@@ -83,7 +83,7 @@ Fold All and Unfold All commands.
 Folds stay with an open tab, including after a rename or move. A language
 change revalidates every fold against the new grammar, or opens them all if
 the new language has no grammar. Reloading the file, closing the tab or
-restarting Tempest discards its folds. Read-only tabs support folding.
+restarting Fogbow discards its folds. Read-only tabs support folding.
 
 Syntax folding is available for TypeScript, TSX, JavaScript/JSX and JSON.
 Rust folds multiline blocks, item bodies, parameter and argument lists,

@@ -1,13 +1,13 @@
 # File watchers
 
-`tempest-watchers` runs configured tools through `tempest-process` when files
-change. Rules live in the project at `.tempest/watchers.json`. Folder trust is
+`fogbow-watchers` runs configured tools through `fogbow-process` when files
+change. Rules live in the project at `.fogbow/watchers.json`. Folder trust is
 required to read the rules or start the watcher. The engine reloads trust
 before each config read and again immediately before each spawn. Revocation
 produces a `Refused` event and leaves the rule eligible for future runs.
 The watcher has no registry or other network client of its own. A launched
 tool runs as a normal process and can use the network.
-[Public exports](../crates/tempest-watchers/src/lib.rs) · [Process runner](process-and-pty.md)
+[Public exports](../crates/fogbow-watchers/src/lib.rs) · [Process runner](process-and-pty.md)
 
 ## Configuration
 
@@ -37,7 +37,7 @@ file as one argument.
 `$ProjectRoot$`, `debounce_ms` to 300, and `output_filter` is optional. Globs
 match project-relative paths with `/` as a separator. A file must match a
 `files` glob and no `exclude` glob. Deletions do not trigger runs.
-[Rule loader](../crates/tempest-watchers/src/config.rs)
+[Rule loader](../crates/fogbow-watchers/src/config.rs)
 
 `args` and `cwd` can use `$ProjectRoot$` for the absolute project root,
 `$FilePath$` for the absolute changed path, `$FileDir$` for its directory,
@@ -45,11 +45,11 @@ match project-relative paths with `/` as a separator. A file must match a
 Each `args` entry is passed directly as one argument. Relative `cwd` values
 are resolved from the project root. A program name containing `/` is joined
 to the root, and other names are looked up on the supplied `PATH`.
-[Macro expansion](../crates/tempest-watchers/src/macros.rs)
+[Macro expansion](../crates/fogbow-watchers/src/macros.rs)
 
 ## In the app
 
-Tempest starts one watcher engine for the open trusted folder when it finds
+Fogbow starts one watcher engine for the open trusted folder when it finds
 rules. The Project tree forwards disk changes. Saving a document sends an
 immediate change, and the matching filesystem notification is coalesced
 with that save. A filesystem rescan reloads the rules. Missed saves remain
@@ -62,14 +62,14 @@ the resulting filesystem change.
 
 `output_paths` is an optional array of paths using the same macros as
 `args`. Relative paths resolve from the project root. When a tool exits,
-Tempest refreshes the listed project outputs and reloads matching clean
+Fogbow refreshes the listed project outputs and reloads matching clean
 tabs from disk.
 
 Each rule has a Run console with its input path, tool output and exit status.
 A failure opens and focuses its tab. Configure the watcher in
-`.tempest/watchers.json` and save a matching file to trigger it again.
+`.fogbow/watchers.json` and save a matching file to trigger it again.
 Power Save holds new launches and auto-saves while running tools finish.
-Switching folders or quitting Tempest stops and reaps the active tools.
+Switching folders or quitting Fogbow stops and reaps the active tools.
 
 ## Debounce and coalescing
 
@@ -95,7 +95,7 @@ SHA-256 content hash of each triggering path and matching path changed during
 the run, when those fingerprints can be read. A later event with the same
 fingerprint is ignored by that rule. A changed fingerprint can trigger it
 again. A user save just before the tool exits can be captured in the exit
-fingerprint and suppressed. [Watcher engine](../crates/tempest-watchers/src/engine.rs)
+fingerprint and suppressed. [Watcher engine](../crates/fogbow-watchers/src/engine.rs)
 
 ## Output and rule state
 
@@ -105,7 +105,7 @@ compiles to a full-line regex with literal text escaped. `$FILE_PATH$`,
 `$LINE$` and `$MESSAGE$` are required, and `$COLUMN$` is optional. Relative
 problem paths resolve against the tool's working directory. Numeric line
 and column values are kept as the tool printed them.
-[Output filter](../crates/tempest-watchers/src/filter.rs)
+[Output filter](../crates/fogbow-watchers/src/filter.rs)
 
 A rule auto-disables only when it cannot run because the program is missing,
 spawning fails, the working directory is invalid or a macro is unresolved.
@@ -139,12 +139,12 @@ Auto-save starts off for each new rule.
 
 Apply checks the name, program, globs, quoting, debounce and output filter.
 If expanded output paths match the input globs, the form warns about a
-potential repeat trigger. Apply writes `.tempest/watchers.json` atomically,
+potential repeat trigger. Apply writes `.fogbow/watchers.json` atomically,
 preserves comments and keeps untouched rules as written. Newly added rules
 go at the end. Reopen Settings to load an edit made elsewhere.
 
 Untrusted folders show rules read-only. Edit rules with literal semicolons in
-globs or output paths directly in `.tempest/watchers.json`. Invalid
+globs or output paths directly in `.fogbow/watchers.json`. Invalid
 configuration shows its line and column and keeps the form closed.
 
 ## Errors and status
@@ -160,6 +160,6 @@ An output filter sends parsed problems to the affected file's editor and
 Problems. A run replaces that rule's previous problems. A clean run or
 removing the rule clears them.
 
-If Tempest refuses a run after trust is revoked, it stops the watcher engine
+If Fogbow refuses a run after trust is revoked, it stops the watcher engine
 and shows one notice for the session. Tool and configuration failures use
 the status bar.

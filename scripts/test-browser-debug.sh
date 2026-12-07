@@ -9,4 +9,4 @@ eval "$adapter_env"
 if [ "$#" -eq 0 ]; then
     set -- cargo
 fi
-exec "$@" test -p tempest-dap --test dap real_browser -- --ignored --nocapture
+exec "$@" test -p fogbow-dap --test dap real_browser -- --ignored --nocapture

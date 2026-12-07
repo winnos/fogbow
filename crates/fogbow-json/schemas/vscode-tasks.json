@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "fogbow://schemas/vscode-tasks.json",
+  "title": "VS Code tasks",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Version of the task configuration format.",
+      "default": "2.0.0"
+    },
+    "tasks": {
+      "type": "array",
+      "description": "Commands and extension tasks available in this workspace.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string", "description": "Name used to run or reference this task." },
+          "type": {
+            "type": "string",
+            "examples": ["shell", "process"],
+            "description": "Task runner, such as a shell, a process, or an extension task provider."
+          },
+          "command": {
+            "type": "string",
+            "description": "Executable or shell command to run."
+          },
+          "args": {
+            "type": "array",
+            "description": "Arguments to the command, optionally with a shell quoting mode.",
+            "items": {
+              "anyOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "value": { "type": "string" },
+                    "quoting": { "enum": ["escape", "strong", "weak"] }
+                  }
+                }
+              ]
+            }
+          },
+          "group": {
+            "description": "Task category and optional default for that category.",
+            "anyOf": [
+              { "type": "string", "examples": ["build", "test"] },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "examples": ["build", "test"] },
+                  "isDefault": { "type": ["boolean", "string"] }
+                }
+              }
+            ]
+          },
+          "dependsOn": {
+            "description": "Tasks to run before this task.",
+            "type": ["string", "object", "array"],
+            "items": { "type": ["string", "object"] }
+          },
+          "problemMatcher": {
+            "description": "Rules that turn task output into diagnostics."
+          }
+        }
+      }
+    }
+  }
+}

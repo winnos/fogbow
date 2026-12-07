@@ -1,12 +1,12 @@
 # Import alias resolution
 
-`tempest-resolve` maps a bare import specifier and its importing file to an
+`fogbow-resolve` maps a bare import specifier and its importing file to an
 existing file and reports which configuration resolved it. Every call reloads
 the trust store and requires approval of the canonical project root before
 reading configuration. Config files must resolve inside that root. Resolution
 uses the local filesystem, keeps no persistent data, and makes no network
 requests.
-[Public exports](../crates/tempest-resolve/src/lib.rs)
+[Public exports](../crates/fogbow-resolve/src/lib.rs)
 
 ## Lookup order
 
@@ -29,7 +29,7 @@ Each candidate is tried as written, then with `.ts`, `.tsx`, `.d.ts`, `.js`,
 A missing JS-family file can also resolve by replacing its extension with
 `.ts`, `.tsx`, `.mts` or `.cts`. For a directory, the same appended-extension
 order is tried on its `index` file.
-[Lookup implementation](../crates/tempest-resolve/src/resolve.rs) · [File probing](../crates/tempest-resolve/src/probe.rs)
+[Lookup implementation](../crates/fogbow-resolve/src/resolve.rs) · [File probing](../crates/fogbow-resolve/src/probe.rs)
 
 ## TypeScript configuration
 
@@ -45,7 +45,7 @@ When the nearest `tsconfig.json` and its `extends` chain provide neither
 first referenced config that provides either option. A reference can name a
 file or a directory containing `tsconfig.json`. The config chain is capped at
 16 files. `include` and `files` are outside this lookup.
-[TypeScript config loader](../crates/tempest-resolve/src/tsconfig.rs)
+[TypeScript config loader](../crates/fogbow-resolve/src/tsconfig.rs)
 
 ## Static Vite and webpack aliases
 
@@ -73,17 +73,17 @@ A spread in the config object, the `resolve` object, or the alias collection
 or its entries prevents that config from supplying an alias resolution.
 These diagnostics are returned with `ResolveError::NotFound` when no lookup succeeds. To
 make a computed alias available to the editor, declare an equivalent mapping
-in `compilerOptions.paths`. [Bundler parser](../crates/tempest-resolve/src/bundler.rs)
+in `compilerOptions.paths`. [Bundler parser](../crates/fogbow-resolve/src/bundler.rs)
 
 ## In the editor
 
 Go to Definition opens files reached through aliases in a module specifier.
-For a named import that TypeScript cannot resolve, Tempest looks up the
+For a named import that TypeScript cannot resolve, Fogbow looks up the
 exported name in the resolved file. Import-path completion offers alias keys
 and then matching files and directories. It also works in re-exports,
 `require` calls and dynamic imports.
 
-Tempest caches the alias table using the config files, their modification
+Fogbow caches the alias table using the config files, their modification
 times and their lengths. Project watcher events invalidate affected tables.
 In Power Save Mode, invoke completion or Go to Definition to read aliases
 on demand.
@@ -92,8 +92,8 @@ on demand.
 
 In a trusted project, open **Settings → Frameworks → Import aliases** to
 choose **Automatic** or **Manual**. In Manual mode, enter a project-relative
-config path and select **Apply**. Tempest saves it as `bundlerConfig` in
-`.tempest/resolve.json`, a JSONC file. For example,
+config path and select **Apply**. Fogbow saves it as `bundlerConfig` in
+`.fogbow/resolve.json`, a JSONC file. For example,
 
 ```jsonc
 {
@@ -109,7 +109,7 @@ status. Apply Automatic to restore discovery.
 ## Find Usages
 
 Find Usages adds named imports and re-exports whose aliases resolve to the
-selected declaration's file. Tempest searches for possible spellings, then
+selected declaration's file. Fogbow searches for possible spellings, then
 checks each import with the configuration nearest that importer. Results
 join the TypeScript references in the existing Find window. The explicit
 search works in Power Save Mode.

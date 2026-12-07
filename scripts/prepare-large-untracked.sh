@@ -14,7 +14,7 @@ fixture_git() {
 if [ -e "$target" ] || [ -L "$target" ]; then
     if [ ! -L "$target" ] && [ -d "$target/.git" ] && [ -f "$target/plans/README.md" ] &&
         [ "$(fixture_git -C "$target" rev-parse --verify HEAD)" = "90c0f23fd2c905750b965039f05e0ebb7efaee99" ]; then
-        if [ ! -f "$target/.git/tempest-fixture.sha256" ]; then
+        if [ ! -f "$target/.git/fogbow-fixture.sha256" ]; then
             echo "fixture manifest missing: move $target aside and rerun this script" >&2
             exit 1
         fi

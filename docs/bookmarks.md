@@ -1,12 +1,12 @@
 # Bookmarks core
 
-`tempest-bookmarks` stores anonymous and mnemonic bookmarks for a whole file
+`fogbow-bookmarks` stores anonymous and mnemonic bookmarks for a whole file
 or a zero-based line. Each can carry a description. Mnemonics use `0`–`9` and
 `A`–`Z`, with lowercase letters normalized to uppercase. A duplicate target
 or a mnemonic already held by another bookmark returns `Conflict` unless the
 caller sets `replace`. Reassigning a mnemonic keeps the former bookmark and
 clears its mnemonic.
-[Public exports](../crates/tempest-bookmarks/src/lib.rs)
+[Public exports](../crates/fogbow-bookmarks/src/lib.rs)
 
 ## In the editor
 
@@ -25,7 +25,7 @@ records the root, lists and branch sets, with project-relative bookmark paths,
 descriptions and anchor metadata. It stores hashes of trimmed lines and their immediate neighbours,
 with no source text. Writes are atomic. Each persistent mutation reloads the latest snapshot
 under the write lock before checking conflicts or assigning IDs. The core has no network access and
-requires no folder trust. [Storage implementation](../crates/tempest-bookmarks/src/store.rs)
+requires no folder trust. [Storage implementation](../crates/fogbow-bookmarks/src/store.rs)
 
 ## Migration
 
@@ -91,7 +91,7 @@ snapshots and slower saves.
 | Branch following disabled | `Unchanged`. The current set stays selected until following is enabled and a new head is reported. |
 
 The caller obtains a fresh `Head` from repository status through
-`tempest-git` and passes it to `follow_head` immediately after opening the
+`fogbow-git` and passes it to `follow_head` immediately after opening the
 store, before handing out any bookmark IDs. Use freshly read heads for later
 updates too. On a `Switch` of `Restored` or `Forked`, reconcile every open
 document with `reconcile(path, text)` and refresh the displayed bookmarks.
@@ -99,7 +99,7 @@ If an edit returns `BookmarkError::ActiveSetChanged`, re-read the store's
 active state, reconcile every open document and let the user retry.
 Switching drops unsaved live positions. The bookmark store itself requires no
 folder trust. Branch following is inactive in untrusted folders because
-`tempest-git` cannot supply a `Head`.
+`fogbow-git` cannot supply a `Head`.
 
 ## Line anchoring
 
@@ -114,7 +114,7 @@ before falling back to the whole file. Among matches in each search, it
 prefers more matching neighbours, then the closest row, then the earlier row.
 If the line hash is missing, the bookmark keeps its stored position, clamped
 to the last line, and is marked `Approximate`.
-[Anchor matching](../crates/tempest-bookmarks/src/anchor.rs)
+[Anchor matching](../crates/fogbow-bookmarks/src/anchor.rs)
 
 ## In the editor
 

@@ -1,0 +1,15 @@
+[
+  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"fogbow","title":"Fogbow","version":"{VERSION}"}}}},
+  {"send":{"id":1,"result":{"protocolVersion":1}}},
+  {"expect":{"id":2,"method":"session/new","params":{"cwd":"{ROOT}","mcpServers":[]}}},
+  {"send":{"id":2,"result":{"sessionId":"sess-fixture-0001"}}},
+  {"expect":{"id":3,"method":"session/prompt","params":{"sessionId":"sess-fixture-0001","prompt":[{"type":"text","text":"Write approved content"}]}}},
+  {"send":{"id":"perm","method":"session/request_permission","params":{"sessionId":"sess-fixture-0001","toolCall":{"toolCallId":"fixture-edit","kind":"edit","title":"Edit note","content":[{"type":"diff","path":"{ALIAS}/note.txt","oldText":"original\n","newText":"A\n"}]},"options":[{"optionId":"always-yes","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow once","kind":"allow_once"},{"optionId":"always-no","name":"Always reject","kind":"reject_always"},{"optionId":"no","name":"Reject once","kind":"reject_once"}]}}},
+  {"expect":{"id":"perm","result":{"outcome":{"outcome":"selected","optionId":"yes"}}}},
+  {"send":{"id":"first","method":"fs/write_text_file","params":{"sessionId":"sess-fixture-0001","path":"{ROOT}/note.txt","content":"A\n"}}},
+  {"expect":{"id":"first","result":{}}},
+  {"send":{"id":"repeat","method":"fs/write_text_file","params":{"sessionId":"sess-fixture-0001","path":"{ROOT}/note.txt","content":"A\n"}}},
+  {"expect":{"id":"repeat","error":{"code":-32603,"message":"The user rejected this write."}}},
+  {"send":{"id":3,"result":{"stopReason":"end_turn"}}},
+  {"hold":true}
+]

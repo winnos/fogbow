@@ -1,6 +1,6 @@
 # Framework mapping
 
-`tempest-frameworks` resolves the framework for a file in a project. Create a
+`fogbow-frameworks` resolves the framework for a file in a project. Create a
 resolver with `Frameworks::load(project_root)` and call `resolve` with an absolute
 file path. The file can be unsaved. Resolution uses the canonical path for the
 existing portion. Paths outside the canonical project root return
@@ -9,7 +9,7 @@ existing portion. Paths outside the canonical project root return
 `resolve` returns a `Resolved` value with the framework and its source, or `None`
 if it finds no framework. The resolver uses these sources in order.
 
-1. The first matching `.tempest/frameworks.json` rule produces `Source::Rule`
+1. The first matching `.fogbow/frameworks.json` rule produces `Source::Rule`
    with the rule's zero-based index.
 2. The `.vue`, `.svelte` and `.astro` extensions produce `Source::Extension`.
 3. The resolver walks from the file's directory up to and including the project
@@ -37,7 +37,7 @@ use the result for features such as language servers and snippets.
 
 ## Project rules
 
-Save an ordered `frameworks` array in `.tempest/frameworks.json`. The file uses
+Save an ordered `frameworks` array in `.fogbow/frameworks.json`. The file uses
 JSONC and supports comments and trailing commas.
 
 ```jsonc

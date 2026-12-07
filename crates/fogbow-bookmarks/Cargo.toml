@@ -1,0 +1,19 @@
+[package]
+name = "fogbow-bookmarks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-git = { path = "../fogbow-git" }
+fogbow-text = { path = "../fogbow-text" }
+fogbow-project = { path = "../fogbow-project" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+fogbow-process = { path = "../fogbow-process" }
+tempfile.workspace = true

@@ -10,4 +10,4 @@ exercise the way Mocha combines configured and selected files.
 
 The lockfile also includes `argparse` (PSF-2.0), plus `glob`, `lru-cache`,
 `minimatch`, `minipass` and `path-scurry` (BlueOak-1.0.0). These packages
-are fixture-only and are never linked or distributed with Tempest.
+are fixture-only and are never linked or distributed with Fogbow.

@@ -11,7 +11,7 @@ focus returns to the editor. In Run, npm Scripts and Services, Esc returns
 focus to the editor and leaves the dock open.
 
 Drag the dock’s top edge to change its height. When you switch projects in the
-same window, Tempest restores the dock’s visibility, selected tool and height.
+same window, Fogbow restores the dock’s visibility, selected tool and height.
 The layout is kept in memory for the app session.
 
 ### Terminal
@@ -49,10 +49,10 @@ An unsaved script is identified by its package directory and script name.
 Use **Stop** (⌘F2) or **Rerun** (⌘R) on the active result. Rerun waits for the
 previous instance to exit, then clears and reuses the tab.
 
-Tempest sets `FORCE_COLOR=1` for Run processes. On the first run of the app
+Fogbow sets `FORCE_COLOR=1` for Run processes. On the first run of the app
 session, it asks your interactive login shell for `PATH` from your home
-directory with `TEMPEST_RESOLVING_ENVIRONMENT=1`. If the lookup fails or exceeds
-its five-second deadline, Run shows a notice and uses the `PATH` Tempest
+directory with `FOGBOW_RESOLVING_ENVIRONMENT=1`. If the lookup fails or exceeds
+its five-second deadline, Run shows a notice and uses the `PATH` Fogbow
 inherited at launch. The result is reused across runs and project switches.
 
 ### Create and run configurations
@@ -65,7 +65,7 @@ the dialog and preserves the last saved file. Use ⌃⌥R or click the toolbar
 selector, then click ▶ or press ⇧F10 to run the selected configuration.
 
 Running a script from npm Scripts selects its matching saved configuration if
-there is one. Otherwise it selects a temporary configuration. Tempest keeps up
+there is one. Otherwise it selects a temporary configuration. Fogbow keeps up
 to five temporary entries in memory. **Save Configuration** in the toolbar
 selector persists the selected temporary entry and keeps its existing Run tab.
 
@@ -77,7 +77,7 @@ target to select a temporary configuration, then use **Save Configuration**
 to keep it. Picking a target can evict the oldest of the five temporary
 configurations.
 
-Tempest runs `node_modules/.bin/ng run <project>:<target>` in the directory
+Fogbow runs `node_modules/.bin/ng run <project>:<target>` in the directory
 with `angular.json`. It can also use the CLI hoisted to the project root. When
 the local CLI is missing, the selection shows `npm i -D @angular/cli` and
 Run stays disabled. To pass a specific Angular configuration, add a Command
@@ -92,7 +92,7 @@ stop or rerun it, or open its detected URL. Interactive terminal sessions are
 managed in Terminal.
 
 Start Vite or webpack-dev-server through a script or command configuration.
-Tempest inspects stdout and stderr separately and keeps the first complete
+Fogbow inspects stdout and stderr separately and keeps the first complete
 matching URL for each run. It accepts `http://` or `https://` with an exact host
 of `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0`, an optional numeric port and a
 maximum length of 2,048 bytes. The Run header and Services row show the printed
@@ -108,19 +108,19 @@ is selected. Source-map breakpoints work in the editor as described in
 Hiding the dock leaves processes running. Closing a Terminal session or Run
 tab requests termination of that session or run. Switching projects, closing
 the workbench window or quitting tears down its Terminal sessions and Run
-processes. On switch and quit, Tempest waits for tracked exits with bounded
+processes. On switch and quit, Fogbow waits for tracked exits with bounded
 three-second waits. The Run process group receives SIGTERM. Terminal teardown
 sends SIGHUP to the shell group and its current foreground group. Both paths
 escalate to SIGKILL if needed. [Process runner and PTY teardown](process-and-pty.md)
 
-After a crash or a forced kill of Tempest, a Run process can be orphaned. A
+After a crash or a forced kill of Fogbow, a Run process can be orphaned. A
 surviving dev server can keep its port occupied. Interactive jobs started with
 `nohup … &` or detached with `disown` can run in separate background process
 groups and survive closing the terminal tab.
 
 ## Configuration file
 
-Tempest loads `.tempest/run.json` from the project root, including in an
+Fogbow loads `.fogbow/run.json` from the project root, including in an
 untrusted folder. The file is UTF-8 JSON with comments accepted on read and a
 1 MiB size limit. It contains a `configurations` array of named entries. Names
 must be unique and nonblank, without control characters or bidirectional
@@ -141,18 +141,18 @@ For `type: "script"`, `package` is the package directory and `script` is the
 declared name in its `package.json`. For `type: "command"`, `command` is the
 shell line passed to `/bin/sh -c` and `cwd` is its initial working directory.
 Both `package` and `cwd` are relative to the project root. Use `.` for the root.
-Absolute paths and `..` segments are rejected. Tempest also checks that the
+Absolute paths and `..` segments are rejected. Fogbow also checks that the
 resolved run directory stays inside the project before launching.
 
 Each save atomically rewrites the entire file as plain JSON. Comments and
-hand-written formatting are lost. [Configuration file implementation](../crates/tempest-run/src/config.rs)
+hand-written formatting are lost. [Configuration file implementation](../crates/fogbow-run/src/config.rs)
 
 ### JavaScript Debug
 
 Add a **JavaScript Debug** configuration in **Run Configurations**. Choose the
 browser, then **Launch** with a URL or **Attach** to a running browser's DevTools
 port. Use **Before launch** to select an existing script or command configuration.
-Tempest reuses a running instance with a discovered local URL or starts the
+Fogbow reuses a running instance with a discovered local URL or starts the
 configuration and waits up to 60 seconds for its first URL. A configured URL can
 override the discovered URL. Stop Debugging cancels a pending launch.
 
@@ -176,8 +176,8 @@ configuration or the dev server.
 
 ## Script core
 
-`tempest-run` discovers scripts and launches package managers for approved
-projects. [Public exports](../crates/tempest-run/src/lib.rs)
+`fogbow-run` discovers scripts and launches package managers for approved
+projects. [Public exports](../crates/fogbow-run/src/lib.rs)
 
 ## Discovery
 
@@ -190,7 +190,7 @@ The root may declare workspaces as an array or as an object with a packages
 array. Literal relative directories and single-level patterns ending in
 `/*` are supported. Wildcard matches are sorted, and duplicate canonical
 directories appear once. Paths must resolve inside the project root.
-[Discovery implementation](../crates/tempest-run/src/scripts.rs)
+[Discovery implementation](../crates/fogbow-run/src/scripts.rs)
 
 ## Package manager selection
 
@@ -204,20 +204,20 @@ If the value is missing or unrecognized, it checks lockfiles in this order.
 4. package-lock.json, then npm-shrinkwrap.json
 
 The nearest declaration or lockfile wins. If the walk finds neither,
-`.yarnrc.yml` or `.pnp.cjs` selects Yarn Berry. Without a match, Tempest uses npm.
+`.yarnrc.yml` or `.pnp.cjs` selects Yarn Berry. Without a match, Fogbow uses npm.
 
 A Yarn declaration with major version 2 or later selects Berry. Version 1
-and unversioned declarations select Classic. For `yarn.lock`, Tempest checks
+and unversioned declarations select Classic. For `yarn.lock`, Fogbow checks
 the lockfile's directory for `.yarnrc.yml`, `.pnp.cjs` or `.pnp.loader.mjs`, then
 checks the first 1 KiB of the lockfile for a `__metadata:` header. Any of these
 signals selects Berry. The Yarn v1 header, an empty lockfile and an
 unrecognized header select Classic.
 
-Both Yarn flavors use `yarn run <script>`. Tempest passes the script name as
+Both Yarn flavors use `yarn run <script>`. Fogbow passes the script name as
 a single argument and rejects empty names and names that start with a dash.
 The npm Scripts package headers and the Run Configurations Package picker
 show the detected manager. The Script field shows the command for the chosen
-script. [Selection implementation](../crates/tempest-run/src/manager.rs)
+script. [Selection implementation](../crates/fogbow-run/src/manager.rs)
 
 ## Running a script
 
@@ -226,7 +226,7 @@ directory, declared script name and caller-supplied PATH. It reloads persisted
 trust before looking up the script and again before launching the manager.
 The canonical package directory must be inside the approved project root.
 The manager starts in that package directory with the supplied PATH.
-[Execution implementation](../crates/tempest-run/src/run.rs)
+[Execution implementation](../crates/fogbow-run/src/run.rs)
 
 Use `run_script_on` or `run_command_on` to run through a selected interpreter.
 Output streams through the same process events, and cancellation also stops the
@@ -236,21 +236,21 @@ The returned process streams stdout and stderr separately and sends the exit
 code or signal after both streams drain. Drain events regularly. Its kill
 handle and dropping the process both request termination of the group, with
 SIGTERM followed by SIGKILL after a two-second background grace if needed.
-The interactive terminal core is the pty module of tempest-process.
+The interactive terminal core is the pty module of fogbow-process.
 [Process runner and PTY core](process-and-pty.md)
 
 ## Run configurations
 
-`tempest-run` owns `RunConfiguration` and `Target`, which `tempest-runany`
-re-exports and `tempest-scaffold` uses to describe the dev script.
-[Model](../crates/tempest-run/src/config.rs) · [Run Anything core](run-anything.md) · [Project scaffold](project-scaffold.md)
+`fogbow-run` owns `RunConfiguration` and `Target`, which `fogbow-runany`
+re-exports and `fogbow-scaffold` uses to describe the dev script.
+[Model](../crates/fogbow-run/src/config.rs) · [Run Anything core](run-anything.md) · [Project scaffold](project-scaffold.md)
 
 ## Debugging a configuration
 
 Select a Command configuration such as `node src/app.js --sample "two words"`
 and click Debug or press ⇧F9. Use a trusted project with vscode-js-debug installed.
 [Installing js-debug](debugger.md#installing-js-debug)
-Tempest resolves the program relative to the configuration's working directory,
+Fogbow resolves the program relative to the configuration's working directory,
 then passes the arguments directly to Node. The command can contain quoted
 arguments. Use literal values and omit shell metacharacters, environment
 assignments and Node flags before the program. The Debug button explains why
@@ -266,7 +266,7 @@ quitting requests that the debugging session disconnect.
 
 ## Python configurations
 
-Add a configuration to `.tempest/run.json`, then select it in the project
+Add a configuration to `.fogbow/run.json`, then select it in the project
 Run selector. This example runs the `app` module in a project with a
 `src/app` layout.
 
@@ -299,14 +299,14 @@ A run requires a trusted folder and streams output to the Run window.
 In **Run Configurations**, choose the **Python** type and select **Script**
 or **Module** as the entry point. Enter the script path or module, the
 working directory, and optional arguments. Quotes group words into one
-argument. Tempest passes the arguments directly to the selected launcher.
+argument. Fogbow passes the arguments directly to the selected launcher.
 Choose **Interpreter** to use the active Python interpreter, or **uv** to
 use the project's uv workflow.
 
 ## Cargo
 
 In a trusted project, the Run selector shows Cargo rows after saved,
-temporary and Angular configurations. Tempest looks for `Cargo.toml` at the
+temporary and Angular configurations. Fogbow looks for `Cargo.toml` at the
 project root and for the nearest manifest to an open Rust file. It lists
 `cargo run`, `cargo build`, `cargo test` and `cargo check` in each discovered
 workspace, followed by its binary and example targets. Choose a discovered
@@ -314,7 +314,7 @@ row to run it as a temporary Command configuration. Use **Save Configuration**
 to keep it.
 
 Discovery runs `cargo metadata --format-version 1 --no-deps --offline` with
-a 10-second timeout and a 32 MiB stdout limit. Tempest asks rustup to skip
+a 10-second timeout and a 32 MiB stdout limit. Fogbow asks rustup to skip
 automatic toolchain installs during discovery. Rustup versions older than
 1.28 can ignore this request and download a pinned toolchain. Power Save
 defers background discovery until

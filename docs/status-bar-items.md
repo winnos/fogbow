@@ -1,18 +1,18 @@
 # Status-bar items
 
-Status items sit at the bottom right of the Tempest window. When space is tight, Tempest moves Terminals, Background Tasks, Ports, Keep Awake, and Agent Chat into the ellipsis menu in that order. The number on the ellipsis is the number of moved items. Choose an entry to open the item's controls. If there is less room than one icon slot, Tempest hides the entire cluster, including the ellipsis.
+Status items sit at the bottom right of the Fogbow window. When space is tight, Fogbow moves Terminals, Background Tasks, Ports, Keep Awake, and Agent Chat into the ellipsis menu in that order. The number on the ellipsis is the number of moved items. Choose an entry to open the item's controls. If there is less room than one icon slot, Fogbow hides the entire cluster, including the ellipsis.
 
 ## Keep Awake
 
 Click the coffee cup to choose a mode.
 
-| Mode | When Tempest prevents idle system sleep |
+| Mode | When Fogbow prevents idle system sleep |
 | --- | --- |
 | Off | Never. This is the default. |
 | While Running | While a Run, Test, or Debug session is active. |
-| On | While Tempest is open. |
+| On | While Fogbow is open. |
 
-The macOS assertion prevents idle system sleep. The display can still sleep, and closing the lid or choosing Sleep still works. Tempest releases its assertion when the selected mode no longer needs it or the app quits.
+The macOS assertion prevents idle system sleep. The display can still sleep, and closing the lid or choosing Sleep still works. Fogbow releases its assertion when the selected mode no longer needs it or the app quits.
 
 ## Terminals
 
@@ -20,7 +20,7 @@ The count combines live terminal shells and Runs that are starting or running. T
 
 ## Ports
 
-Click Ports to list listening TCP ports under Tempest's Run, Test, Debug, Terminal and File Watcher processes. The scan inspects at most 1,024 processes and shows up to 200 ports. Each row shows the port, process name, PID and source. Click a row to focus its source dock. **Open in Browser** and **Copy URL** use the Run's matching printed URL when available, or the local port URL. **Stop** is available on live Run rows.
+Click Ports to list listening TCP ports under Fogbow's Run, Test, Debug, Terminal and File Watcher processes. The scan inspects at most 1,024 processes and shows up to 200 ports. Each row shows the port, process name, PID and source. Click a row to focus its source dock. **Open in Browser** and **Copy URL** use the Run's matching printed URL when available, or the local port URL. **Stop** is available on live Run rows.
 
 Power Save pauses automatic scans and leaves the last count muted. Opening the Ports popover requests one scan. Automatic scans resume when Power Save ends.
 
@@ -34,7 +34,7 @@ The bot appears after an agent session starts. It changes tint during a turn and
 
 ## Visibility and settings
 
-Right-click anywhere on the status bar to show or hide each item. Tempest saves the choice across restarts. Press ⌘, to open `settings.json` and edit the same settings with the keyboard. The Ports and Background Tasks popovers open from their status items or the overflow menu.
+Right-click anywhere on the status bar to show or hide each item. Fogbow saves the choice across restarts. Press ⌘, to open `settings.json` and edit the same settings with the keyboard. The Ports and Background Tasks popovers open from their status items or the overflow menu.
 
 | Setting | Default |
 | --- | --- |

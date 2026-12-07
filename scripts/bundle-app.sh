@@ -41,7 +41,7 @@ metadata=$(cargo metadata --no-deps --format-version 1 --offline)
 version=$(printf '%s\n' "$metadata" | python3 -c '
 import json, sys
 packages = json.load(sys.stdin)["packages"]
-version = next(package["version"] for package in packages if package["name"] == "tempest")
+version = next(package["version"] for package in packages if package["name"] == "fogbow")
 print(version.split("-", 1)[0].split("+", 1)[0])
 ')
 if [[ -z $out ]]; then
@@ -57,34 +57,34 @@ print(json.load(sys.stdin)["target_directory"])
     out=$(cd -- "$target/release/bundle" && pwd -P)
 fi
 
-destination="${out:?}/Tempest.app"
-previous="${out:?}/.Tempest.app.previous"
+destination="${out:?}/Fogbow.app"
+previous="${out:?}/.Fogbow.app.previous"
 if [[ -e $previous || -L $previous ]]; then
     if [[ -e $destination || -L $destination ]]; then
-        rm -rf -- "${out:?}/.Tempest.app.previous"
+        rm -rf -- "${out:?}/.Fogbow.app.previous"
     else
         mv -- "$previous" "$destination"
     fi
 fi
 
 if [[ -z $binary ]]; then
-    binary=$(cargo build --release -p tempest --message-format=json-render-diagnostics | python3 -c '
+    binary=$(cargo build --release -p fogbow --message-format=json-render-diagnostics | python3 -c '
 import json, sys
 executables = []
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("reason") == "compiler-artifact":
         target = message["target"]
-        if target["name"] == "tempest" and "bin" in target["kind"] and message["executable"]:
+        if target["name"] == "fogbow" and "bin" in target["kind"] and message["executable"]:
             executables.append(message["executable"])
 if len(executables) != 1:
-    sys.exit("Expected one Tempest executable in the Cargo build output")
+    sys.exit("Expected one Fogbow executable in the Cargo build output")
 print(executables[0])
 ')
 fi
 
 if [[ ! -f $binary || ! -x $binary ]]; then
-    printf 'Tempest binary is not executable: %s\n' "$binary" >&2
+    printf 'Fogbow binary is not executable: %s\n' "$binary" >&2
     exit 1
 fi
 min_macos=$(/usr/bin/vtool -show-build "$binary" | awk '$1 == "minos" && !seen++ {print $2}')
@@ -93,20 +93,20 @@ if [[ ! $min_macos =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
     exit 1
 fi
 
-stage=$(mktemp -d "${out:?}/.Tempest.app.XXXXXX")
+stage=$(mktemp -d "${out:?}/.Fogbow.app.XXXXXX")
 cleanup() {
     if [[ -d ${stage:?} ]]; then
         rm -rf -- "${stage:?}"
     fi
 }
 trap cleanup EXIT
-app="$stage/Tempest.app"
+app="$stage/Fogbow.app"
 mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources"
-cp -p -- "$binary" "$app/Contents/MacOS/tempest"
+cp -p -- "$binary" "$app/Contents/MacOS/fogbow"
 scripts/make-icon.sh "$stage/icon"
 cp -- "$stage/icon/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 sed -e "s/__VERSION__/$version/g" -e "s/__MIN_MACOS__/$min_macos/g" \
-    crates/tempest/bundle-info.plist > "$app/Contents/Info.plist"
+    crates/fogbow/bundle-info.plist > "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict "$app"

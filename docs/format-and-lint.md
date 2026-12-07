@@ -2,7 +2,7 @@
 
 ## Project-local tools
 
-`tempest-format` runs a trusted project's own Prettier and ESLint. Compute `trusted` with `TrustStore::is_trusted(project_root)` using the same root passed to `discover` or `Document`. Tool configs and plugins can execute project code.
+`fogbow-format` runs a trusted project's own Prettier and ESLint. Compute `trusted` with `TrustStore::is_trusted(project_root)` using the same root passed to `discover` or `Document`. Tool configs and plugins can execute project code.
 
 `discover` returns a `ResolvedTool` for the requested `Tool`. The nearest ancestor with a `package.json` sets the working directory. A manifest between the file and the project root must list the tool under `dependencies` or `devDependencies`. Discovery walks from the owning package to the root for an executable in `node_modules/.bin`, so it can find hoisted installs. When a subpackage is opened as the root, discovery ends there and a bin hoisted above it is out of reach.
 
@@ -26,13 +26,13 @@ Fixing adds `--fix-dry-run`. `Fixed` contains the ESLint output as `Formatted`, 
 
 `run_on_save` blocks on the calling thread. It observes cancellation between steps and before returning the final edit. A tool already running uses its step timeout. `start_on_save` runs the same pipeline on a worker thread and calls its completion callback once on that thread. The caller queues the `SaveOutcome` back to the editor, checks that the buffer version still matches the original snapshot, applies the edit and line-ending change, and writes the file.
 
-Real-tool tests use a 60-second per-tool timeout. Prepare the pinned dependencies with [fixtures/ts-sample/prepare.sh](../fixtures/ts-sample/prepare.sh) before the tests. See the public exports in [tempest-format](../crates/tempest-format/src/lib.rs).
+Real-tool tests use a 60-second per-tool timeout. Prepare the pinned dependencies with [fixtures/ts-sample/prepare.sh](../fixtures/ts-sample/prepare.sh) before the tests. See the public exports in [fogbow-format](../crates/fogbow-format/src/lib.rs).
 
 ## Project check
 
 In a trusted folder with a root `tsconfig.json`, **Problems → Project Errors**
 checks the TypeScript project from the project root.
-Tempest runs Node from PATH and uses `node_modules/typescript/bin/tsc`, or
+Fogbow runs Node from PATH and uses `node_modules/typescript/bin/tsc`, or
 `bin/tsc` next to the configured `typescript.tsdk` directory. Fileless compiler
 errors appear under **Project**. An open file's TypeScript diagnostics take
 precedence as soon as the language server publishes for it, even if the batch
@@ -45,7 +45,7 @@ queue one follow-up. When a check exceeds two minutes, automatic checks pause
 until you reopen the project or turn `problems.projectErrors` off and back on.
 
 Power Save Mode pauses automatic project checks and keeps the last report
-visible. When a save completes while paused, Tempest queues one check for
+visible. When a save completes while paused, Fogbow queues one check for
 when Power Save ends. Choose **Refresh Project Errors** from the Command
 Palette or click **Refresh** in the Project Errors header to check on demand,
 including during Power Save.
@@ -87,22 +87,22 @@ Prepare the opt-in real worker tests with [prepare.sh](../fixtures/ts-sample/pre
 
 ## ESLint in the editor
 
-Tempest lints open JavaScript and TypeScript files when the trusted project
+Fogbow lints open JavaScript and TypeScript files when the trusted project
 declares and has installed ESLint and supplies a flat or legacy config. ESLint
 checks the open file on load, 400 ms after typing stops, and after a save.
 Hover a diagnostic or open **Problems** to see the rule beside the message.
 Invalid config appears as an error at line 1, column 1.
 
 **Syntax Only** and **None** pause automatic linting for the selected file.
-**Power Save Mode** pauses it for all files. Tempest removes the affected
+**Power Save Mode** pauses it for all files. Fogbow removes the affected
 ESLint diagnostics and lints each eligible open file once as it resumes.
-During Power Save, Tempest defers automatic reloads from ESLint configuration
+During Power Save, Fogbow defers automatic reloads from ESLint configuration
 and package manifest saves, then applies the pending reload once Power Save
 ends. Explicit fixes and configured ESLint fixes on save remain available.
 
 Choose **Edit → Fix All ESLint Problems** to apply the project's automatic fixes
 as one undo step. If you edit the file or start composing text before the
-request returns, Tempest keeps your input. Set `eslint.enabled` to `false`
+request returns, Fogbow keeps your input. Set `eslint.enabled` to `false`
 to clear ESLint diagnostics and stop the worker.
 
 If the folder is untrusted, reopen it and choose **Trust** to enable ESLint.
@@ -114,35 +114,35 @@ After ESLint stops following a second crash, the status bar shows the reason.
 Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript,
 TypeScript, CSS, SCSS, Less or HTML editor. One Undo restores the original text.
 
-For CSS, SCSS, Less and HTML, Tempest uses declared Prettier first, then the
+For CSS, SCSS, Less and HTML, Fogbow uses declared Prettier first, then the
 primary CSS or HTML language server when Prettier is disabled or undeclared.
 The server needs range formatting support to reformat a selection.
 
-The TypeScript formatter requires a ready server. With a selection, Tempest
+The TypeScript formatter requires a ready server. With a selection, Fogbow
 applies only edits inside the selection. The formatter receives the effective
 indent size, tab width and indent style. The pinned TypeScript server applies
 these indentation options and can trim trailing whitespace. It leaves final
-newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
+newlines unchanged. Fogbow applies the EditorConfig trailing-whitespace and
 final-newline rules to the whole-file result in the same undo step.
 
 ### Prettier in the editor
 
-When `prettier.enabled` is true, Tempest uses the project's Prettier if a
+When `prettier.enabled` is true, Fogbow uses the project's Prettier if a
 `package.json` between the file's directory and the project root declares
 `prettier` with a string version in `dependencies` or `devDependencies`.
 Prettier reads the project's configuration, if present, and honors
-`.prettierignore`. With a selection, Tempest applies only changes inside that
+`.prettierignore`. With a selection, Fogbow applies only changes inside that
 selection. Whole-file reformat applies Prettier's line ending in the same Undo
 step as the text changes. An ignored file stays unchanged.
 
 Prettier requires a trusted project, Node.js on PATH and an installed
-project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
+project-local Prettier. When Prettier is unavailable or fails, Fogbow keeps
 the buffer unchanged and shows the reason in the status bar. Set
 `prettier.enabled` to false to use the primary language server's formatter.
 
 The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
-`tempest-format::run_on_save` helper described above is a separate library API.
+`fogbow-format::run_on_save` helper described above is a separate library API.
 CSS, SCSS, Less and HTML reformat on ⌘S when `actionsOnSave.reformatWeb` is on.
 This setting defaults to off.
 
@@ -159,14 +159,14 @@ the install hint. Errors from the formatter appear in the status bar.
 
 ## Effective code style
 
-In a trusted folder Tempest runs the project's Prettier and ESLint to read their configuration when a file opens.
+In a trusted folder Fogbow runs the project's Prettier and ESLint to read their configuration when a file opens.
 The formatter that will run owns its formatting preferences. When Prettier is
 selected, its config, EditorConfig as read by Prettier, and Prettier's defaults
 determine indentation size and style, quotes, semicolons, trailing commas and
 spaces inside braces, in that order. Prettier leaves the insides of brackets
 unpadded. Otherwise, indentation follows EditorConfig, ESLint's `indent` rule,
 then editor settings. Other preferences follow the matching ESLint rule, then
-Tempest's [code-style settings](settings.md#code-style). Type-only imports use
+Fogbow's [code-style settings](settings.md#code-style). Type-only imports use
 ESLint or settings with either formatter, and import path style uses settings.
 
 Enter, Tab, Reindent Lines and Complete Current Statement use the effective
@@ -174,11 +174,11 @@ indentation. EditorConfig and editor settings determine the displayed tab
 width. In tabs mode, each indentation level uses one displayed tab width.
 
 Saving a style config, changing it on disk, or updating settings refreshes
-the open files. In untrusted folders Tempest reads EditorConfig and uses the
+the open files. In untrusted folders Fogbow reads EditorConfig and uses the
 editor settings as fallbacks. Until the tool results arrive, the same fallback
 applies.
 
-Tempest sends the open file’s effective style to the TypeScript server before
+Fogbow sends the open file’s effective style to the TypeScript server before
 formatting and requests that generate edits. A style change takes effect on
 the next request without a restart.
 
@@ -209,7 +209,7 @@ TypeScript file’s effective preferences, formatter and sources. With no covere
 file active, it shows the project defaults.
 
 Source paths are relative to the project root. EditorConfig sources include the
-line number when available. A registry value shows **Tempest settings** when
+line number when available. A registry value shows **Fogbow settings** when
 it differs from its default and **default** when it matches. In an untrusted
 folder, the page shows why Prettier and ESLint configuration was skipped.
 
@@ -220,8 +220,8 @@ identifies the TypeScript formatter’s limitation.
 ## Stylelint
 
 In a trusted project that declares Stylelint and has a local
-`node_modules/.bin/stylelint`, Tempest lints CSS, SCSS and Less on open, on
-save and after a short pause while editing. Node.js must be on PATH. Tempest
+`node_modules/.bin/stylelint`, Fogbow lints CSS, SCSS and Less on open, on
+save and after a short pause while editing. Node.js must be on PATH. Fogbow
 looks from the file's directory to the project root for the nearest
 `.stylelintrc`, `.stylelintrc.*`, `stylelint.config.*` or `stylelint` field in
 `package.json`. Stylelint applies the project's rules, custom syntax and
@@ -229,12 +229,12 @@ ignore settings.
 
 Warnings and errors appear in the editor and in Problems with the Stylelint
 rule as their code. If Stylelint reports a `CssSyntaxError`, for example when
-SCSS needs a project-defined `customSyntax`, Tempest shows the error at the
+SCSS needs a project-defined `customSyntax`, Fogbow shows the error at the
 range Stylelint reports.
 
 Turn automatic linting off with **Enable Stylelint** in **Settings → Web
 Languages** (`stylelint.enabled`). Power Save Mode stops the worker and clears
-its diagnostics. Tempest lints open stylesheets once when Power Save ends.
+its diagnostics. Fogbow lints open stylesheets once when Power Save ends.
 
 Press ⌥↵ on a warning to open the **Stylelint** section of the context
 actions popup. `Stylelint: Fix <rule>` applies the edit supplied for that
@@ -250,7 +250,7 @@ available in Power Save Mode.
 ## Ruff
 
 Ruff reports Python diagnostics in the editor and in Problems alongside the
-Python type checker. In a trusted project Tempest looks for Ruff in the
+Python type checker. In a trusted project Fogbow looks for Ruff in the
 selected Python environment, then on PATH. An untrusted project can use Ruff
 from an absolute PATH directory outside the project. The interpreter menu
 shows Ruff's status and offers a Copy button for the install command when
@@ -267,6 +267,6 @@ a selection, Ruff formats the requested range and can expand it to the
 surrounding expression. This action requires Ruff.
 
 Set `actionsOnSave.reformatPython` to `true` to format before writing on
-⌘S. Tempest runs EditorConfig cleanup after Ruff. Both manual formatting
+⌘S. Fogbow runs EditorConfig cleanup after Ruff. Both manual formatting
 and formatting on save are available in Power Save Mode. If formatting
-fails during a save, Tempest reports the failure and writes the file.
+fails during a save, Fogbow reports the failure and writes the file.

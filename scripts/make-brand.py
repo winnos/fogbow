@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 
-OUTPUT = Path(__file__).resolve().parents[1] / "crates/tempest-ui/assets/brand"
+OUTPUT = Path(__file__).resolve().parents[1] / "crates/fogbow-ui/assets/brand"
 FONT_STACK = "system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif"
 LIGHT_INK = "#1A1F2B"
 

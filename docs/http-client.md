@@ -1,6 +1,6 @@
 # HTTP client
 
-`tempest-http` is the backend for running `.http` and `.rest` request files.
+`fogbow-http` is the backend for running `.http` and `.rest` request files.
 `parse` returns byte spans and per-request errors. `Session::run` selects a
 named request, `run_at` selects a request by its index, and `run_all` runs a file
 in order. The caller provides the project root, app-support directory and
@@ -45,7 +45,7 @@ affected request.
 
 ## Environments and resolution
 
-The shared file is `<project-root>/.tempest/http-env.json`. The private file
+The shared file is `<project-root>/.fogbow/http-env.json`. The private file
 is `<app-support>/http/<env-key>/http-env.private.json`. The key is the
 SHA-256 of the canonical Git common directory, found from Git worktree
 markers. Outside a repository it is the SHA-256 of the canonical project

@@ -114,7 +114,7 @@ Scene links cover both appearances unless marked live.
 | NM.1 | LIVE partial: all seven app menus enumerated; enabled M1 rows observed, action dispatch covered by existing tests/QA; full action walk-through pending user | Owned-process AX inventory; user check pending |
 | NM.2 | AX enabled states show future rows disabled; macOS may add its own Edit/Window rows | Owned-process AX inventory; user check pending |
 | NM.3 | AX key characters plus binding tests checked; user visual modifier/function-key check remains pending | Owned-process AX inventory; user check pending |
-| NM.4 | Accepted ruling: native disabled rows have no tooltip; Tempest-drawn controls retain milestone hints | Owned-process AX inventory; user check pending |
+| NM.4 | Accepted ruling: native disabled rows have no tooltip; Fogbow-drawn controls retain milestone hints | Owned-process AX inventory; user check pending |
 | TT.1 | Run has two lines; tooltip-live has one | [tooltip-disabled dark](../target/shots/final/tooltip-disabled-dark.png) / [light](../target/shots/final/tooltip-disabled-light.png) |
 | TT.2 | Both tooltip variants stay inside the window | [tooltip-disabled dark](../target/shots/final/tooltip-disabled-dark.png) / [light](../target/shots/final/tooltip-disabled-light.png) |
 | TT.3 | LIVE P8 pending: 600 ms delay and hide-on-press timing; existing tooltip tests passed | [tooltip-disabled dark](../target/shots/final/tooltip-disabled-dark.png) / [light](../target/shots/final/tooltip-disabled-light.png) |
@@ -254,20 +254,20 @@ remain pending-user, with a PNG only as a static reference.
 | MC-4 | Line 26 has a quiet blue secondary `const` selection, rounded ends, and the caret at its backward head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
 | MC-5 | Status `27:9` matches the primary head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
 | MC-6 | The primary caret is the only editor accent; the other caret bars are dimmer. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
-| MC-7 UNIT | Inactive selections and absence of carets are checked by `unfocused_editor_paints_no_carets_and_inactive_selections`. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
-| MC-8 UNIT | `carets_outside_the_viewport_paint_nothing` and `moving_a_secondary_caret_does_not_scroll_the_view` cover clipping and primary-only reveal. | [Tests](../crates/tempest-ui/src/editor.rs) | pending-user |
+| MC-7 UNIT | Inactive selections and absence of carets are checked by `unfocused_editor_paints_no_carets_and_inactive_selections`. | [Test](../crates/fogbow-ui/src/editor.rs) | pending-user |
+| MC-8 UNIT | `carets_outside_the_viewport_paint_nothing` and `moving_a_secondary_caret_does_not_scroll_the_view` cover clipping and primary-only reveal. | [Tests](../crates/fogbow-ui/src/editor.rs) | pending-user |
 | MC-9 LIVE | Check that all carets blink together and stay solid while typing; the held-caret scene does not prove this. | [Static reference](../target/shots/pr3/multi-caret-dark.png) | pending-user |
 | OC-1 | Two selected whole-word `id` matches on lines 18/19; newest line 19 is primary, line 18 uses secondary tokens. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
 | OC-2 | Four other visible matches on lines 25/27/30/39 have neutral fills, inset 1 px outlines and rounded corners; no blue occurrence box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
 | OC-3 | Identifier/string syntax colors remain visible inside selections and occurrence boxes. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
 | OC-4 | `SessionId` contains the query but has no box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
 | OC-5 | The selected matches on lines 18/19 have selection paint and no occurrence outline. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
-| OC-6 UNIT | `occurrence_highlight_covers_unselected_matches_in_view_only` and `moving_the_caret_ends_the_occurrence_session` cover visibility and dismissal. | [Tests](../crates/tempest-ui/src/caret_tests.rs) | pending-user |
-| IM-1 UNIT | `marked_text_previews_at_the_primary_caret_only` checks that only the primary preview is underlined. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
-| IM-2 UNIT | `marked_text_preview_keeps_secondary_selections_in_place` checks secondary ranges during composition. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
-| IM-3 LIVE | With macOS Telex, commit `việt` at three carets and undo once to remove all three; check the primary-only underline. | [Automated companion: committing_marked_text_inserts_it_at_every_caret_in_one_undo_step](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
-| IM-4 LIVE | With Gõ Nhanh, type `tiếng` at three carets and check identical text at every caret. | [Automated companion: backspace_reconstruction_yields_tiếng_at_every_caret](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
-| SEL-1 UNIT | `touching_selections_paint_two_quads` checks separate rounded quads for touching ranges. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
+| OC-6 UNIT | `occurrence_highlight_covers_unselected_matches_in_view_only` and `moving_the_caret_ends_the_occurrence_session` cover visibility and dismissal. | [Tests](../crates/fogbow-ui/src/caret_tests.rs) | pending-user |
+| IM-1 UNIT | `marked_text_previews_at_the_primary_caret_only` checks that only the primary preview is underlined. | [Test](../crates/fogbow-ui/src/ime/tests.rs) | pending-user |
+| IM-2 UNIT | `marked_text_preview_keeps_secondary_selections_in_place` checks secondary ranges during composition. | [Test](../crates/fogbow-ui/src/ime/tests.rs) | pending-user |
+| IM-3 LIVE | With macOS Telex, commit `việt` at three carets and undo once to remove all three; check the primary-only underline. | [Automated companion: committing_marked_text_inserts_it_at_every_caret_in_one_undo_step](../crates/fogbow-ui/src/ime/tests.rs) | pending-user |
+| IM-4 LIVE | With Gõ Nhanh, type `tiếng` at three carets and check identical text at every caret. | [Automated companion: backspace_reconstruction_yields_tiếng_at_every_caret](../crates/fogbow-ui/src/ime/tests.rs) | pending-user |
+| SEL-1 UNIT | `touching_selections_paint_two_quads` checks separate rounded quads for touching ranges. | [Test](../crates/fogbow-ui/src/editor.rs) | pending-user |
 
 ### PR-3 live input checklist
 
@@ -286,8 +286,8 @@ do not fill a physical-input result or a user verdict.
 | Gõ Nhanh on: type `useState`; no diacritics are introduced. | pending-user |
 | macOS Telex on: the marked underline appears at one caret; committing `việt` inserts it at all three, and one undo removes all three (IM-3). | pending-user |
 | Gõ Nhanh on: typing `tiếng` gives it at every caret (IM-4). | pending-user |
-| ⌥⌘↓ reaches Tempest and adds a caret; macOS does not take the shortcut. | pending-user |
-| ⌃⇧→ / ⌃⇧← reach Tempest on this machine. | pending-user |
+| ⌥⌘↓ reaches Fogbow and adds a caret; macOS does not take the shortcut. | pending-user |
+| ⌃⇧→ / ⌃⇧← reach Fogbow on this machine. | pending-user |
 | Rebind a movement action in `keymap.json`, save it, and check that the new key moves the caret. | pending-user |
 | All carets blink together and stay solid while typing (MC-9). | pending-user |
 | Type at many carets in a large file; highlight colors do not flicker. | pending-user |
@@ -303,7 +303,7 @@ PR-5 planning or implementation starts.
 
 Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the glyph
 colours, focused-edge precedence and scene-caret fixes. One unchanged
-`target/release/tempest` produced all ten originals, SHA-256:
+`target/release/fogbow` produced all ten originals, SHA-256:
 `5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
 `scripts/shots.sh pr4-b28 find-bar replace find-no-results find-invalid-regex find-in-selection`
 exited 0. The shell runner used an evidence-local `python3` wrapper that adds
@@ -355,29 +355,29 @@ glyph regression also passes all 72 rest/on/disabled glyph appearances.
 | FB-1 | Pass — the chrome bar spans the editor column between tabs and text. One find row or two replace rows precede the same first document line. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png) | pending-user |
 | FB-2 | Pass — only the focused field has the 2 px ring and a visible caret. The replace scene's find field has a normal hairline and no caret. The image audit measures a 2×18 px caret in every focused field, including invalid regex. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); `invalid_fields_use_the_focus_ring_only_while_focused` | pending-user |
 | FB-3 | Pass — the selected regex/scope glyph has an active box and inset outline; rest toggles have no box. | [Regex dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); `toggle_by_key_and_by_click_agree` | pending-user |
-| FB-4 | Pass — scenes read `3 of 12`, `2 of 3`, `2 of 4` and `No results`. Empty and capped states are covered by `counter_shows_the_current_index_and_total`, `match_list_stops_at_the_limit_and_the_counter_says_so` and `empty_query_clears_highlights_and_counter`. | [Find](../target/shots/pr4-b28/find-bar-dark.png), [replace](../target/shots/pr4-b28/replace-light.png), [scope](../target/shots/pr4-b28/find-in-selection-dark.png), [no results](../target/shots/pr4-b28/find-no-results-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FB-4 | Pass — scenes read `3 of 12`, `2 of 3`, `2 of 4` and `No results`. Empty and capped states are covered by `counter_shows_the_current_index_and_total`, `match_list_stops_at_the_limit_and_the_counter_says_so` and `empty_query_clears_highlights_and_counter`. | [Find](../target/shots/pr4-b28/find-bar-dark.png), [replace](../target/shots/pr4-b28/replace-light.png), [scope](../target/shots/pr4-b28/find-in-selection-dark.png), [no results](../target/shots/pr4-b28/find-no-results-light.png); [tests](../crates/fogbow-ui/src/find_tests.rs) | pending-user |
 | FB-5 | Pass — `No results` is plain secondary text; invalid regex has a red circle-x and `Look-around is not supported`. Both have no highlights and dim arrows. | [No results dark](../target/shots/pr4-b28/find-no-results-dark.png), [light](../target/shots/pr4-b28/find-no-results-light.png); [invalid dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); `lookaround_pattern_says_it_is_not_supported`, `invalid_pattern_shows_its_message_and_no_highlights` | pending-user |
-| FB-6 UNIT / LIVE | Pass (UNIT) — `toggle_tooltip_shows_the_effective_shortcut` and `regex_tooltip_states_the_limit` check effective keys and the regex limit. Hover every control to check native tooltip placement, title/key and the regex second line. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
-| FB-7 UNIT / LIVE | Pass (UNIT) — `marked_text_in_the_find_field_is_underlined_and_not_in_the_document` and `marked_text_in_the_find_field_searches_the_visible_query` cover the underline and visible-query results. Check native Telex underline, candidate placement and updates while marked. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
-| FM-1 | Pass — visible noncurrent matches have the warm match fill; `typing_a_query_highlights_every_visible_match` and `matches_outside_the_viewport_paint_nothing` cover completeness/clipping. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FB-6 UNIT / LIVE | Pass (UNIT) — `toggle_tooltip_shows_the_effective_shortcut` and `regex_tooltip_states_the_limit` check effective keys and the regex limit. Hover every control to check native tooltip placement, title/key and the regex second line. | [Tests](../crates/fogbow-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FB-7 UNIT / LIVE | Pass (UNIT) — `marked_text_in_the_find_field_is_underlined_and_not_in_the_document` and `marked_text_in_the_find_field_searches_the_visible_query` cover the underline and visible-query results. Check native Telex underline, candidate placement and updates while marked. | [Tests](../crates/fogbow-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FM-1 | Pass — visible noncurrent matches have the warm match fill; `typing_a_query_highlights_every_visible_match` and `matches_outside_the_viewport_paint_nothing` cover completeness/clipping. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [tests](../crates/fogbow-ui/src/find_tests.rs) | pending-user |
 | FM-2 | Pass — exactly one match has the current fill and accent outline; `current_match_uses_its_own_tokens` checks both themes. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace](../target/shots/pr4-b28/replace-dark.png), [scope](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
 | FM-3 | Pass — type/identifier, comment and local-variable matches retain their syntax colours inside the fill. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png) | pending-user |
 | FM-4 | Pass — the inactive-selected current `cached`/`this` keeps its accent outline above the selection. `current_match_outline_is_painted_above_selections` verifies paint order. | [Replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
-| FM-5 UNIT | Pass — `match_fill_is_painted_below_selections_and_text` verifies that a focused-editor selection covers the match fill while the current outline stays above it. | [Test](../crates/tempest-ui/src/find_tests.rs) | pending-user |
-| FS-1 | Pass — the faint indigo scope covers method lines 18–34, including blank lines and line ends, without entering the gutter. Only the four `this` matches inside it are highlighted. `scope_ranges_paint_the_scope_token`, `scope_tint_covers_blank_lines_inside_the_scope` and `find_in_selection_keeps_only_matches_inside_the_selection` verify geometry and filtering. | [Dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
-| FR-1 UNIT | Pass — `replace_row_is_hidden_for_a_read_only_document` checks the absent replace row. | [Test](../crates/tempest-ui/src/replace_tests.rs) | pending-user |
+| FM-5 UNIT | Pass — `match_fill_is_painted_below_selections_and_text` verifies that a focused-editor selection covers the match fill while the current outline stays above it. | [Test](../crates/fogbow-ui/src/find_tests.rs) | pending-user |
+| FS-1 | Pass — the faint indigo scope covers method lines 18–34, including blank lines and line ends, without entering the gutter. Only the four `this` matches inside it are highlighted. `scope_ranges_paint_the_scope_token`, `scope_tint_covers_blank_lines_inside_the_scope` and `find_in_selection_keeps_only_matches_inside_the_selection` verify geometry and filtering. | [Dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); [tests](../crates/fogbow-ui/src/find_tests.rs) | pending-user |
+| FR-1 UNIT | Pass — `replace_row_is_hidden_for_a_read_only_document` checks the absent replace row. | [Test](../crates/fogbow-ui/src/replace_tests.rs) | pending-user |
 
 The capped-counter root ruling is also self-checked: `counter_marks_a_capped_list`
 expects `3 of 20000+`; `counter_beyond_the_list_has_no_index` expects `20000+`.
 Both use the same Count renderer as the pictured counters: `ui.sm`,
 `text.secondary`, tabular figures and the reserved counter width, with no
 error glyph. The shorter no-index text fits that approved counter style.
-This combines the [state tests](../crates/tempest-ui/src/state/find.rs) and
-[shared renderer](../crates/tempest-ui/src/find.rs) with the pictured style;
+This combines the [state tests](../crates/fogbow-ui/src/state/find.rs) and
+[shared renderer](../crates/fogbow-ui/src/find.rs) with the pictured style;
 there is no separate capped-counter scene or new mock. The refusal text
 `Too many matches to replace (100000+)` is covered by
 `replace_all_above_the_cap_changes_nothing_and_says_so` in the
-[replace tests](../crates/tempest-ui/src/replace_tests.rs).
+[replace tests](../crates/fogbow-ui/src/replace_tests.rs).
 
 ### PR-4 live input checklist
 
@@ -396,11 +396,11 @@ not fill a physical-input result or a user verdict.
 | Gate before PR-5 — macOS Telex: the underline appears in the field, the candidate window sits under it, and highlights update while the word is still underlined (FB-7). | pending-user |
 | Gate before PR-5 — Tab to the replace field in the middle of a Telex word; the find-field word is committed first. | pending-user |
 | Gate before PR-5 — type Vietnamese in the editor with the bar open; every highlight stays on its letters. | pending-user |
-| ⌥⌘C reaches Tempest and toggles Match Case on this machine. | pending-user |
-| ⌥⌘W reaches Tempest and toggles Match Whole Word on this machine. | pending-user |
-| ⌥⌘R reaches Tempest and toggles Use Regular Expression on this machine. | pending-user |
-| ⌥⌘L reaches Tempest and toggles Find in Selection on this machine. | pending-user |
-| ⌥⏎ reaches Tempest and selects all matches on this machine. | pending-user |
+| ⌥⌘C reaches Fogbow and toggles Match Case on this machine. | pending-user |
+| ⌥⌘W reaches Fogbow and toggles Match Whole Word on this machine. | pending-user |
+| ⌥⌘R reaches Fogbow and toggles Use Regular Expression on this machine. | pending-user |
+| ⌥⌘L reaches Fogbow and toggles Find in Selection on this machine. | pending-user |
+| ⌥⏎ reaches Fogbow and selects all matches on this machine. | pending-user |
 | ⌥⌘⏎ runs Replace All while the Find or Replace field has focus. | pending-user |
 | Type in the editor with the bar open on a large file; highlights do not flicker. | pending-user |
 | Type a query; the counter does not flicker or show `Searching…` before 200 ms. | pending-user |
@@ -419,7 +419,7 @@ separator overlap and inline-code spacing to the CP-5C fix round; they remain
 claiming that the visual stop condition has passed. The same ruling records
 the server-data limitations below without changing the pinned server.
 
-Release source: `66f5a95`, frozen `target/release/tempest` SHA-256:
+Release source: `66f5a95`, frozen `target/release/fogbow` SHA-256:
 `b2a33188ccea4735740744003e2e061f38bc9c9b02ea801d5404a43f212d00f3`.
 The following command captures the nine scenes in both themes, without building:
 
@@ -473,7 +473,7 @@ LIVE evidence in the bar sheet rather than invented native shots.
 
 Shot observations apply to both themes. Passing UNIT checks do not settle LIVE
 input, native glyph visibility or manual look approval. The test identifiers
-below are searchable in `crates/tempest-ui/src/` and run in the workspace suite.
+below are searchable in `crates/fogbow-ui/src/` and run in the workspace suite.
 
 | Clause | Author self-check / remaining live check | Evidence | User verdict |
 |---|---|---|---|
@@ -521,14 +521,14 @@ ready without treating synthetic tests as physical-input results.
 | Gate before PR-6 — 5: type `tiếng` in File Structure; the query filters the list. | pending-user |
 | Gate before PR-6 — 6: type `tiếng` in Go to Symbol; the visible query is sent and results update. | pending-user |
 | Gate before PR-6 — 7: Gõ Nhanh on, rest the caret on a symbol; usages appear, and typing next to them keeps every other highlight on its letters. | pending-user |
-| F1 reaches Tempest and opens Show Hover (Fn with F1 on a laptop keyboard). | pending-user |
-| F8 reaches Tempest and runs Next Problem (Fn with F8 on a laptop keyboard). | pending-user |
-| ⇧F8 reaches Tempest and runs Previous Problem (Fn with F8 on a laptop keyboard). | pending-user |
-| ⌘F12 reaches Tempest and runs Go to Implementation. | pending-user |
-| ⇧⌘F12 reaches Tempest and runs Go to Type Definition. | pending-user |
-| ⇧⌘O reaches Tempest and opens File Structure. | pending-user |
-| ⌘T reaches Tempest and opens Go to Symbol. | pending-user |
-| ⇧⌘Space reaches Tempest and invokes Signature Help. | pending-user |
+| F1 reaches Fogbow and opens Show Hover (Fn with F1 on a laptop keyboard). | pending-user |
+| F8 reaches Fogbow and runs Next Problem (Fn with F8 on a laptop keyboard). | pending-user |
+| ⇧F8 reaches Fogbow and runs Previous Problem (Fn with F8 on a laptop keyboard). | pending-user |
+| ⌘F12 reaches Fogbow and runs Go to Implementation. | pending-user |
+| ⇧⌘F12 reaches Fogbow and runs Go to Type Definition. | pending-user |
+| ⇧⌘O reaches Fogbow and opens File Structure. | pending-user |
+| ⌘T reaches Fogbow and opens Go to Symbol. | pending-user |
+| ⇧⌘Space reaches Fogbow and invokes Signature Help. | pending-user |
 | Physical mouse: rest on a symbol, move into the card, scroll it, rest on a link and read the real URL tooltip; check allowed link opening. | pending-user |
 | Physical trackpad: rest on a symbol, move into the card, scroll it, rest on a link and read the real URL tooltip. | pending-user |
 | Sweep the pointer across code; no frame hitch occurs. | pending-user |
@@ -547,7 +547,7 @@ Author self-check only. Manual look approval and physical input remain
 UNIT checks and synthetic marked-text captures do not establish live IME behavior.
 
 Release rebuilt at source `9f0717e286ce5777051b6d9285cfba7718d50372`;
-frozen `target/release/tempest` SHA-256:
+frozen `target/release/fogbow` SHA-256:
 `e518ec6250f638f2baa2d6bb6e5375709bffe69f9e52a050651009e01502cf8a`.
 Its bytes match the release that produced the existing 26 originals in the
 scene item at `a64174b`; no application source changed between those commits.
@@ -644,7 +644,7 @@ was changed for this record.
 | 1: Type a Telex word inside a member completion: rows, selection and position stay steady while marked text exists, with no request or filtering. | pending-user |
 | 2: With Gõ Nhanh and the popup open, rewrite tieng → tiếng, including a rewrite spread over several frames; no lost text or popup flicker. | pending-user |
 | 3: Type English identifiers with Gõ Nhanh on; no unwanted diacritics or changed accepted identifier. | pending-user |
-| 4: Press physical ⌃Space with the macOS input-source shortcut on and off; Trigger Completion reaches Tempest in each configuration. | pending-user |
+| 4: Press physical ⌃Space with the macOS input-source shortcut on and off; Trigger Completion reaches Fogbow in each configuration. | pending-user |
 | 5: Accept at three carets with Telex; matching text is inserted at each caret and the primary remains primary. | pending-user |
 | 6: Tab and Shift-Tab through a snippet with Vietnamese placeholder text, including mirrored stops; final Tab reaches $0 and ends the session. | pending-user |
 | 7: Accept an auto-import, then undo once; both the inserted call and the import disappear together. | pending-user |
@@ -659,14 +659,14 @@ recorded below. User look approval and the hands-on checklist remain
 
 The Manager built the release at source
 `710690cf6cdfb1a2d03e82ed98dff1d16faf8c7f`. The frozen
-`target/release/tempest` SHA-256 is
+`target/release/fogbow` SHA-256 is
 `394352a3c03572e2dac5b70cc790a43cf40fd1e79756eeb3ef041a59b4ff9282`.
 The hash matches all 22 capture sidecars.
 
 Manager capture command, from the worktree root with the prepared fixture:
 
 ```sh
-env -u MallocNanoZone PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" PYTHONDONTWRITEBYTECODE=1 TEMPEST_SHOTS_BINARY=target/release/tempest scripts/shots.sh pr8 tree-new-file tree-rename tree-rename-telex tree-rename-error status-file status-file-readonly typescript-picker typescript-picker-untrusted menu-open-recent dialog-trash tree-reveal
+env -u MallocNanoZone PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" PYTHONDONTWRITEBYTECODE=1 FOGBOW_SHOTS_BINARY=target/release/fogbow scripts/shots.sh pr8 tree-new-file tree-rename tree-rename-telex tree-rename-error status-file status-file-readonly typescript-picker typescript-picker-untrusted menu-open-recent dialog-trash tree-reveal
 ```
 
 All 22 originals decode as **2880×1800 PNGs at 2×**, with sidecar window
@@ -800,7 +800,7 @@ review. Record Approve, Fix or pending-user.
 ## PR-7 folding review — 2026-11-26
 
 The merged release at `db721a3` supplied all 20 fold captures. The
-`target/release/tempest` SHA-256 was recorded before capture and verified
+`target/release/fogbow` SHA-256 was recorded before capture and verified
 afterward.
 
 ```text
@@ -824,14 +824,14 @@ and the binary frozen and hashed before capture, run the scene set in
 both themes via [the capture runner](../scripts/shots.py).
 
 ```sh
-shasum -a 256 "$TEMPEST_SHOTS_BINARY"
-env -u MallocNanoZone TEMPEST_MEASURE=1 scripts/shots.sh pr7-2x \
+shasum -a 256 "$FOGBOW_SHOTS_BINARY"
+env -u MallocNanoZone FOGBOW_MEASURE=1 scripts/shots.sh pr7-2x \
   fold-collapsed fold-closer-on-body-row fold-chevrons-hover fold-nested \
   fold-jsx-imports-comment fold-diagnostic fold-selection fold-telex \
   fold-caret-placeholder fold-zoom
 ```
 
-Set `TEMPEST_SHOTS_BINARY` to the frozen executable and put
+Set `FOGBOW_SHOTS_BINARY` to the frozen executable and put
 `fixtures/ts-sample/node_modules/.bin` on `PATH` before running these
 commands. Keep the 20 original 2880×1800 PNGs, their sidecars and fold
 submission logs. Record the actual scale and native dimensions. The
@@ -883,7 +883,7 @@ Compare all 15 scenes in Squall Dark and Squall Light using the same release
 binary. The mocks are under `plans/261126-0010-m4-ui-terminal-run/design/` in
 the main checkout, named `tempest-m4-{dark,light}-<scene>.png`. The scenes use
 fixed transcripts and UI state. Live process and input checks follow below.
-[Scene registry](../crates/tempest-ui/src/state/scenes.rs) · [Capture script](../scripts/shots.py)
+[Scene registry](../crates/fogbow-ui/src/state/scenes.rs) · [Capture script](../scripts/shots.py)
 
 ### M4 scene inventory
 
@@ -958,7 +958,7 @@ Approve, Fix or pending-user.
 | 18. **Working directory IME** — With both input methods, compose `thư mục`. Check underline and candidate position. Enter commits once and leaves the dialog open. Repeat with Tab, ⇧Tab and a click on another field. | pending-user |
 | 19. **Configuration file** — Create, edit and delete entries. Check OK saves and closes, Apply saves and stays open, and Cancel preserves the last saved bytes. Check malformed input shows a position and stays untouched until save. Verify a JSONC save rewrites the file and drops comments. | pending-user |
 | 20. **Toolbar run** — Launch a selection with ▶ and ⇧F10. Run it again while active and check the same tab restarts. Run an npm script, check its dimmed Temporary row and persist it with Save Configuration. Check trust tooltips on the play button and configuration rows in an untrusted folder. | pending-user |
-| 21. **Physical run shortcuts** — Verify ⌃⌥R and ⇧F10 reach Tempest on the laptop keyboard. | pending-user |
+| 21. **Physical run shortcuts** — Verify ⌃⌥R and ⇧F10 reach Fogbow on the laptop keyboard. | pending-user |
 | 22. **Dev server** — Start Vite and webpack-dev-server one at a time. Check the Run URL, Open in Browser and HMR after editing a file. Record the server PID, group and port. Press ⌘F2 and verify the group is gone and the port can be bound again. | pending-user |
 | 23. **Services** — Start two scripts, a command and a dev server. Open Services with ⌘8 and check grouping, states and the selected console. Use the server row’s Open in Browser, Stop and Rerun. Repeat Stop for Vite and webpack-dev-server and check the recorded groups are gone and ports are free. | pending-user |
 | 24. **Existing scenes** — Compare the pre-M4 release originals with the new ones for the toolbar selector, stripe and Run tooltip. | pending-user |
@@ -1223,7 +1223,7 @@ With Gõ Nhanh enabled, type tiếng and check the candidate window against the 
 
 Hover over the lightbulb to see the Show Context Actions shortcut. Click it to open the popup at the lightbulb. Type steadily and confirm the bulb appears after a pause without flickering. With Gõ Nhanh active, keep tiếng marked and confirm the bulb stays hidden. Scroll the anchor out of view, then back into view.
 
-Use `TEMPEST_LSP_LOG` with a disposable TypeScript file to count `textDocument/codeAction` requests with `triggerKind: 2` during one minute of steady typing. Compare completion latency with the existing performance rows. Investigate a rate above 60 per minute or a completion latency regression.
+Use `FOGBOW_LSP_LOG` with a disposable TypeScript file to count `textDocument/codeAction` requests with `triggerKind: 2` during one minute of steady typing. Compare completion latency with the existing performance rows. Investigate a rate above 60 per minute or a completion latency regression.
 
 ### Symbol rename
 
@@ -1278,7 +1278,7 @@ Capture these scenes in Squall Dark and Squall Light.
 
 | Scene in Squall Dark and Squall Light | Check | Result |
 |---|---|---|
-| `perf-refactor` | Check the populated action list and Refactor Preview with `TEMPEST_SCENE=perf-refactor`, `TEMPEST_MEASURE=1` and `TEMPEST_APPEARANCE` set to `dark` and `light` in turn. Use the [measurement guide](performance-measurement.md#refactoring-and-intentions) to record the five readings. | pending-manager |
+| `perf-refactor` | Check the populated action list and Refactor Preview with `FOGBOW_SCENE=perf-refactor`, `FOGBOW_MEASURE=1` and `FOGBOW_APPEARANCE` set to `dark` and `light` in turn. Use the [measurement guide](performance-measurement.md#refactoring-and-intentions) to record the five readings. | pending-manager |
 
 ## M3 code quality review — 2026-11-27
 
@@ -1391,7 +1391,7 @@ settled view.
 | `json5-highlight` | pending-manager | pending-manager | The file distinguishes unquoted keys, single-quoted strings, hex numbers, literals and comments. |
 | `json-schema-offline` | pending-manager | pending-manager | The schema segment says `theme.schema (offline)` and the document has an informational mark on the URI. |
 | `json-schema-mapped` | pending-manager | pending-manager | An application config shows one schema error and the `package` segment. Its tooltip identifies `json.schemas` as the source. |
-| `json-settings-schema` | pending-manager | pending-manager | The editor flags a font size above the allowed range and shows the **Tempest settings** segment. |
+| `json-settings-schema` | pending-manager | pending-manager | The editor flags a font size above the allowed range and shows the **Fogbow settings** segment. |
 | `json-completion-keys` | pending-manager | pending-manager | The key list opens inside `compilerOptions` with schema documentation for `strict`. |
 | `json-completion-values` | pending-manager | pending-manager | The list offers module enum values at the value after `"module": `. |
 | `json-hover` | pending-manager | pending-manager | The hover card shows the bundled schema description for `name` in `package.json`. |
@@ -1644,10 +1644,10 @@ Hover and click a pinned header to jump to its first row, then scroll again.
 
 | Scene | Squall Dark | Squall Light | What to check |
 |---|---|---|---|
-| `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
-| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
-| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
-| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |
+| `welcome` | pending-manager | pending-manager | The Fogbow mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Fogbow mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Fogbow mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Fogbow mark remains beside the title when there are no recent projects. |
 
 ## M3 edit assist review
 
@@ -1734,10 +1734,10 @@ the candidate window follows the active field.
 
 | Scene | Appearance | Check | State |
 |---|---|---|---|
-| `settings-code-style` | Squall Dark | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
-| `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
-| `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
-| `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+| `settings-code-style` | Squall Dark | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Fogbow settings. | pending-manager |
+| `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Fogbow settings. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Fogbow settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The trust note is visible above values from Fogbow settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
 
 ## M6 VCS UI review
 
@@ -2293,8 +2293,8 @@ scripts/shots.sh status-bar-items status-items status-items-idle status-items-na
 | `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
 | `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
 | `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
-| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Tempest started”. | pending-manager |
-| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Tempest started”. | pending-manager |
+| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
+| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
 | `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
 | `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
 | `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |

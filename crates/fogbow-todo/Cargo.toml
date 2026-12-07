@@ -1,0 +1,13 @@
+[package]
+name = "fogbow-todo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fogbow-project = { path = "../fogbow-project" }
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

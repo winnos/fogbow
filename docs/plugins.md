@@ -1,15 +1,15 @@
 # Plugin host core
 
-`tempest-plugins` is the GPUI-free backend for plugin discovery, local
+`fogbow-plugins` is the GPUI-free backend for plugin discovery, local
 installation, capability grants and process supervision. The caller supplies
-the app-support directory, an optional bundled directory and the Tempest engine
-version. Process supervision is available on Unix. [Public API](../crates/tempest-plugins/src/lib.rs)
+the app-support directory, an optional bundled directory and the Fogbow engine
+version. Process supervision is available on Unix. [Public API](../crates/fogbow-plugins/src/lib.rs)
 
 ## Manifest
 
-Place `tempest-plugin.json` at the root of the plugin directory. Use JSON
+Place `fogbow-plugin.json` at the root of the plugin directory. Use JSON
 objects with the field names shown below. Unknown fields are rejected, including
-in nested objects. `id`, `version`, `name` and `engines.tempest` are required.
+in nested objects. `id`, `version`, `name` and `engines.fogbow` are required.
 `description` and `main` are optional. Omitted `capabilities`, `contributes`
 and individual contribution lists are empty. Omit `main` for a declarative
 plugin. If `main` is present, supply both `command` and `args`, even when the
@@ -20,7 +20,7 @@ argument list is empty.
   "id": "example.greeting",
   "version": "1.0.0",
   "name": "Greeting",
-  "engines": { "tempest": "^0.1.0" },
+  "engines": { "fogbow": "^0.1.0" },
   "main": { "command": "bin/plugin", "args": [] },
   "capabilities": ["notifications"],
   "contributes": {
@@ -31,7 +31,7 @@ argument list is empty.
 
 - An ID is `publisher.name`. Each side has up to 64 bytes and consists of
   lowercase ASCII letters or digits, with single hyphens allowed between
-  nonempty runs. The `tempest` publisher is reserved for bundled plugins.
+  nonempty runs. The `fogbow` publisher is reserved for bundled plugins.
   During discovery the directory basename must equal the ID.
 - `version` is strict SemVer, including major, minor and patch. The core and
   optional prerelease must round-trip through `nodejs-semver` as written.
@@ -39,9 +39,9 @@ argument list is empty.
   identifiers are rejected. Optional build metadata uses nonempty dot-separated
   identifiers of ASCII letters, digits or hyphens. Build identifiers can have
   leading zeroes. The parser's size and numeric limits apply.
-- `engines.tempest` is a nonblank npm-style `nodejs-semver` range. It supports
+- `engines.fogbow` is a nonblank npm-style `nodejs-semver` range. It supports
   forms such as `^0.1.0` and comparator sets with `||` alternatives. The
-  supplied Tempest version must satisfy the range. Prereleases are excluded
+  supplied Fogbow version must satisfy the range. Prereleases are excluded
   by default, so `0.1.0-dev` falls outside `^0.1.0`.
 - `notifications` is the only recognized capability. An unknown name makes
   the manifest invalid. Repeated declarations collapse to one capability.
@@ -134,7 +134,7 @@ for a running plugin so it stops before removal.
 
 ## Project requirements
 
-Put required IDs in `<project-root>/.tempest/plugins.json`.
+Put required IDs in `<project-root>/.fogbow/plugins.json`.
 
 ```json
 { "required": ["example.greeting"] }
@@ -181,8 +181,8 @@ is full) and queues nothing. State events may be dropped when the queue fills.
 Use `PluginHost::state` to get the latest state. If the receiver is closed,
 notification requests succeed and the events are discarded.
 
-The host reuses `tempest_lsp::rpc::Router` and relies on these behaviours.
-[Router](../crates/tempest-lsp/src/rpc.rs)
+The host reuses `fogbow_lsp::rpc::Router` and relies on these behaviours.
+[Router](../crates/fogbow-lsp/src/rpc.rs)
 
 - Unknown request methods get `-32601` (Method not found).
 - Dropping a pending request future, including on timeout, removes the pending
@@ -247,7 +247,7 @@ is available. The fallback uses standard Unix process spawning. The process
 boundary and capability checks govern host RPC access. Plugins still run with
 the user's OS permissions. Descendants that leave the group with `setsid()` or
 `setpgid()` can survive the group kill.
-[Process spawner](../crates/tempest-process/src/spawn.rs)
+[Process spawner](../crates/fogbow-process/src/spawn.rs)
 
 ## Not in this version
 
@@ -257,14 +257,14 @@ the user's OS permissions. Descendants that leave the group with `setsid()` or
 - Whether enabled user plugins should run while an untrusted project is open
   remains a product decision. The current host has no project working
   directory or project-facing APIs.
-- Exporting the exit observer from `tempest-process` would let the host reuse
+- Exporting the exit observer from `fogbow-process` would let the host reuse
   it in place of its local `waitid` loop.
-- An LSP server still launched through the unswept `tempest-lsp` spawner can
+- An LSP server still launched through the unswept `fogbow-lsp` spawner can
   inherit a plugin pipe during its creation on macOS. Moving LSP launches to
   `spawn_clean` is a separate descriptor hygiene follow-up.
 
 ## Tests
 
-Run `cargo test -p tempest-plugins`. The Unix integration tests use a warmed
+Run `cargo test -p fogbow-plugins`. The Unix integration tests use a warmed
 local fake plugin over stdio and check process and group cleanup.
 [Plugin test fixture](../fixtures/plugins/README.md)

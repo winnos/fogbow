@@ -1,6 +1,6 @@
 # Saving files
 
-Tempest keeps text as LF internally. The first newline in the opened file
+Fogbow keeps text as LF internally. The first newline in the opened file
 selects its save format: CRLF if that newline is preceded by CR, otherwise LF.
 A file with no newline uses LF. Lone CR characters remain text.
 

@@ -1,6 +1,6 @@
 # Project scaffold
 
-`tempest-scaffold` is the Unix backend for generating a new project from an
+`fogbow-scaffold` is the Unix backend for generating a new project from an
 official template. Call `catalogue()` to populate the template picker and
 `start()` to run the selection.
 
@@ -60,7 +60,7 @@ generation and stays in place if a later install fails or is cancelled.
 The summary carries the project directory, template, detected package
 manager, and sorted project-relative paths. The walk skips `.git` and
 `node_modules`, treats symlinks as leaves, and visits at most 10,000 entries.
-The dev run descriptor is a `tempest_run::RunConfiguration` named after the
+The dev run descriptor is a `fogbow_run::RunConfiguration` named after the
 root package's declared `dev` script, or `start` for Angular, with a
 `Target::Script` for that package directory and script.
 The descriptor is absent if the script is missing
@@ -71,7 +71,7 @@ next step is `npx playwright install` to download browsers when desired.
 The descriptors are returned as data.
 
 The default tests use a fake npm and run offline. The opt-in test exercises
-all six generators with `cargo test -p tempest-scaffold -- --ignored`.
+all six generators with `cargo test -p fogbow-scaffold -- --ignored`.
 It downloads packages into its own temporary npm cache, checks for at
 least 12 GiB free before each template, and deletes its temporary targets
 and cache. The dependencies and cache can use 1–2 GiB, and npm needs

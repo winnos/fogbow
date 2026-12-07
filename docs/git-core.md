@@ -1,57 +1,57 @@
 # Git core
 
-`tempest-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes, including worktree and branch operations, remote sync and local-history rollback. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core reads across local branches, remote-tracking refs and tags. Submodule operations are outside its scope. [Public exports](../crates/tempest-git/src/lib.rs)
+`fogbow-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes, including worktree and branch operations, remote sync and local-history rollback. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core reads across local branches, remote-tracking refs and tags. Submodule operations are outside its scope. [Public exports](../crates/fogbow-git/src/lib.rs)
 
 ## Opening and trust
 
-Call `discover(path)` to find the nearest worktree marker without starting Git. `Repository::open` requires an approved project and validates the canonical worktree and Git directory against Git's own output. The worktree can equal or enclose the opened project. A repository nested below it is rejected. The discovered worktree must be approved before the first Git spawn. The top level reported by Git must also be approved. `GitError::UntrustedWorktree` gives the path to show in the trust prompt. [Discovery](../crates/tempest-git/src/discover.rs) · [Repository validation](../crates/tempest-git/src/repo.rs)
+Call `discover(path)` to find the nearest worktree marker without starting Git. `Repository::open` requires an approved project and validates the canonical worktree and Git directory against Git's own output. The worktree can equal or enclose the opened project. A repository nested below it is rejected. The discovered worktree must be approved before the first Git spawn. The top level reported by Git must also be approved. `GitError::UntrustedWorktree` gives the path to show in the trust prompt. [Discovery](../crates/fogbow-git/src/discover.rs) · [Repository validation](../crates/fogbow-git/src/repo.rs)
 
-Every Git spawn reloads the persisted project and worktree approvals. Git ownership failures surface as `GitError::UnsafeDirectory`. Tempest preserves Git's `safe.directory` checks. [Invocation](../crates/tempest-git/src/invoke.rs)
+Every Git spawn reloads the persisted project and worktree approvals. Git ownership failures surface as `GitError::UnsafeDirectory`. Fogbow preserves Git's `safe.directory` checks. [Invocation](../crates/fogbow-git/src/invoke.rs)
 
 - Git receives literal pathspecs, the supplied `PATH`, the C locale, disabled terminal prompts, and `cat` as its pager.
 - Inherited `GIT_*` variables are removed except `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` families.
 - Local read commands disable optional locks and have a 30-second timeout. Local writes, including `commit`, have 120 seconds. On a write timeout the runner sends SIGTERM to the process group and allows two seconds for cleanup before SIGKILL.
-- The runner cleans up the process group after the Git leader exits. Background work left in that group by hooks or fsmonitor can be terminated when the command returns. [Process runner](../crates/tempest-process/src/collect.rs)
+- The runner cleans up the process group after the Git leader exits. Background work left in that group by hooks or fsmonitor can be terminated when the command returns. [Process runner](../crates/fogbow-process/src/collect.rs)
 
 ## Status, diffs and staging
 
-`status()` reports HEAD and tracked, untracked and conflicted paths relative to the worktree. Status and unfiltered diffs cover the opened folder when the worktree encloses it. [Status API](../crates/tempest-git/src/status.rs)
+`status()` reports HEAD and tracked, untracked and conflicted paths relative to the worktree. Status and unfiltered diffs cover the opened folder when the worktree encloses it. [Status API](../crates/fogbow-git/src/status.rs)
 
-`diff(target, path)` returns `FileDiff` values with `Hunk`s from `tempest-diff`. Choose `WorktreeVsIndex` for unstaged edits, `IndexVsHead` for staged edits or `WorktreeVsHead` for their combined delta. The HEAD targets use the empty tree before the first commit. Untracked files appear in status and are omitted from diffs. The patch format uses full blob IDs and fixed prefixes and context formatting. Diff commands turn off external diff drivers and text conversion. [Diff API](../crates/tempest-git/src/diff.rs) · [Shared diff model](../crates/tempest-diff/src/lib.rs)
+`diff(target, path)` returns `FileDiff` values with `Hunk`s from `fogbow-diff`. Choose `WorktreeVsIndex` for unstaged edits, `IndexVsHead` for staged edits or `WorktreeVsHead` for their combined delta. The HEAD targets use the empty tree before the first commit. Untracked files appear in status and are omitted from diffs. The patch format uses full blob IDs and fixed prefixes and context formatting. Diff commands turn off external diff drivers and text conversion. [Diff API](../crates/fogbow-git/src/diff.rs) · [Shared diff model](../crates/fogbow-diff/src/lib.rs)
 
 `stage()` and `unstage()` accept literal, worktree-relative or absolute paths. The Stage operation is available when the only worktree entries are conflicted files. Pass both `orig_path` and the new path when unstaging a rename.
 
-Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff to `unstage_hunk`. Both use a zero-based hunk number and require a modified regular text file with unchanged mode. Use whole-file staging for additions, deletions, renames and binary or mode changes. The core compares the patch's base blob ID against the index before applying the hunk. On `GitError::StalePatch`, refresh the diff and let the caller select a hunk from the new result. Index comparison and patch application use separate Git commands, so an external writer can still race them. Git applies the patch to the index and keeps the working file intact. [Staging API](../crates/tempest-git/src/stage.rs)
+Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff to `unstage_hunk`. Both use a zero-based hunk number and require a modified regular text file with unchanged mode. Use whole-file staging for additions, deletions, renames and binary or mode changes. The core compares the patch's base blob ID against the index before applying the hunk. On `GitError::StalePatch`, refresh the diff and let the caller select a hunk from the new result. Index comparison and patch application use separate Git commands, so an external writer can still race them. Git applies the patch to the index and keeps the working file intact. [Staging API](../crates/fogbow-git/src/stage.rs)
 
 ## Commits and branches
 
-`commit(message)` commits the index and runs configured hooks. It reports success from that command. Call `status()` to read the branch's current HEAD separately. It submits the message on stdin with verbatim cleanup. Signing and hooks run under the write timeout. A timed-out checkout can have updated files before Git stopped. Refresh status after a timeout. [Commit API](../crates/tempest-git/src/commit.rs)
+`commit(message)` commits the index and runs configured hooks. It reports success from that command. Call `status()` to read the branch's current HEAD separately. It submits the message on stdin with verbatim cleanup. Signing and hooks run under the write timeout. A timed-out checkout can have updated files before Git stopped. Refresh status after a timeout. [Commit API](../crates/fogbow-git/src/commit.rs)
 
-`branches()` lists local names and object IDs and marks the current branch. None is marked under detached HEAD. An unborn branch has no ref to list. `switch(name)` accepts existing local branches and surfaces Git's refusal to overwrite local changes. [Branch API](../crates/tempest-git/src/branch.rs)
+`branches()` lists local names and object IDs and marks the current branch. None is marked under detached HEAD. An unborn branch has no ref to list. `switch(name)` accepts existing local branches and surfaces Git's refusal to overwrite local changes. [Branch API](../crates/fogbow-git/src/branch.rs)
 
 ## Merge, rebase and cherry-pick
 
 `merge` accepts a revision and a `MergeMode` for default, fast-forward only, no fast-forward or squash. `cherry_pick` takes an ordered list of commits and can record each origin with `-x`. Both require the index and tracked files to match HEAD. `rebase` accepts an upstream and an optional `--onto` and requires a clean index and worktree, including untracked files.
 
-Use `sequence()` to read the current `Sequence` from Git's per-worktree directory after a command stops, including operations started from a terminal. For an in-progress cherry-pick or revert, the sequencer todo can identify the action after a manual commit clears its head marker. A `git am` session is reported as `Sequence::Am` and blocks new sequences. Tempest leaves its controls to Git.
+Use `sequence()` to read the current `Sequence` from Git's per-worktree directory after a command stops, including operations started from a terminal. For an in-progress cherry-pick or revert, the sequencer todo can identify the action after a manual commit clears its head marker. A `git am` session is reported as `Sequence::Am` and blocks new sequences. Fogbow leaves its controls to Git.
 
-`sequence_continue` advances a supported sequence after conflicts are resolved. For merge it uses `git commit --no-edit`. `sequence_skip` skips a step in a cherry-pick, revert or rebase. `sequence_abort` invokes Git's abort for the current sequence. Git runs with `GIT_EDITOR=true` and Tempest pins the comment character to `#`, disables merge and rebase auto-stash, disables autosquash and update-refs, checks for missing rebase commits, uses full todo commands and reschedules failed exec steps. Continue and skip use the same settings as start. A `SequenceOutcome` reports completion, a stopped sequence or a failure. [Sequence API](../crates/tempest-git/src/sequence.rs)
+`sequence_continue` advances a supported sequence after conflicts are resolved. For merge it uses `git commit --no-edit`. `sequence_skip` skips a step in a cherry-pick, revert or rebase. `sequence_abort` invokes Git's abort for the current sequence. Git runs with `GIT_EDITOR=true` and Fogbow pins the comment character to `#`, disables merge and rebase auto-stash, disables autosquash and update-refs, checks for missing rebase commits, uses full todo commands and reschedules failed exec steps. Continue and skip use the same settings as start. A `SequenceOutcome` reports completion, a stopped sequence or a failure. [Sequence API](../crates/fogbow-git/src/sequence.rs)
 
 A squash merge with unmerged entries reports `Sequence::SquashMerge` and can be aborted with `git reset --merge`. After resolving and staging every conflict, commit the staged changes as for a clean squash merge.
 
-`rebase_interactive` validates a `RebasePlan` and runs it through `GIT_SEQUENCE_EDITOR`. Scratch todo and message files live under `<git-dir>/tempest/rebase/` and are cleaned up on completion or abort through Tempest. Supplied reword and squash messages use verbatim cleanup, including lines that start with `#`. Message-only amends use `--no-verify` so pre-commit and commit-msg hooks do not rerun for the unchanged tree. Other hooks, including prepare-commit-msg and post-rewrite, can still run and the user's signing configuration still applies.
+`rebase_interactive` validates a `RebasePlan` and runs it through `GIT_SEQUENCE_EDITOR`. Scratch todo and message files live under `<git-dir>/fogbow/rebase/` and are cleaned up on completion or abort through Fogbow. Supplied reword and squash messages use verbatim cleanup, including lines that start with `#`. Message-only amends use `--no-verify` so pre-commit and commit-msg hooks do not rerun for the unchanged tree. Other hooks, including prepare-commit-msg and post-rewrite, can still run and the user's signing configuration still applies.
 
 Both rebase entry points return `GitError::IgnoredCheckout` when the checkout of the target tree would overwrite an ignored local path.
 
-If an interactive rebase times out mid-plan and Git still has rebase state, the call returns the stopped sequence. Refresh `sequence()`, then use `sequence_abort` to ask Git to restore the original state. A remaining `index.lock` produces `GitError::Locked` with the lock path. Verify that the process owning the lock has exited before clearing a stale lock and retrying abort. [Rebase API](../crates/tempest-git/src/rebase.rs)
+If an interactive rebase times out mid-plan and Git still has rebase state, the call returns the stopped sequence. Refresh `sequence()`, then use `sequence_abort` to ask Git to restore the original state. A remaining `index.lock` produces `GitError::Locked` with the lock path. Verify that the process owning the lock has exited before clearing a stale lock and retrying abort. [Rebase API](../crates/fogbow-git/src/rebase.rs)
 
 ## Sync
 
-Use `remotes()` for configured remote names and `upstream()` for the current branch's `Upstream`, which carries the remote name, its branch and the local tracking ref. Pass a configured name to sync. Raw URLs and option-like names are refused as `SyncError::UnknownRemote`. A detached HEAD gives `SyncError::DetachedHead` for branch-based commands. A missing upstream gives `None` from `upstream()` and `SyncError::NoUpstream` for integration or a push with no remote selected. [Sync API](../crates/tempest-git/src/sync.rs)
+Use `remotes()` for configured remote names and `upstream()` for the current branch's `Upstream`, which carries the remote name, its branch and the local tracking ref. Pass a configured name to sync. Raw URLs and option-like names are refused as `SyncError::UnknownRemote`. A detached HEAD gives `SyncError::DetachedHead` for branch-based commands. A missing upstream gives `None` from `upstream()` and `SyncError::NoUpstream` for integration or a push with no remote selected. [Sync API](../crates/fogbow-git/src/sync.rs)
 
 Pass a fresh `Cancel` and a mutable callback to each sync call. The callback runs on the calling thread as Git produces `Progress::Phase` (remote, phase, current, optional total and done) and `Progress::Message` (remote and message text). Keep it lightweight and forward events to the UI. A cloned token can call `cancel()` from another thread. `is_cancelled()` reports the token state. The network step runs without a wall-clock timeout and cancellation kills its Git process group. The token also gates the local integration step before it starts. Once integration starts, the normal local Git write timeout applies.
 
-Git uses its configured credential helpers and SSH configuration. Tempest disables terminal credential prompts, keeps credentials in Git's hands and redacts recognized credential material in progress and sync errors. Prompt the user to fix Git authentication when you receive `SyncError::AuthRequired { remote }`. Other Git and process failures surface as `SyncError::Git`. An SSH passphrase prompt can still wait for cancellation in a terminal-launched build. Tempest scrubs inherited `GIT_SSH_COMMAND`. Configure an SSH command through Git's `core.sshCommand`. [Progress and redaction](../crates/tempest-git/src/progress.rs)
+Git uses its configured credential helpers and SSH configuration. Fogbow disables terminal credential prompts, keeps credentials in Git's hands and redacts recognized credential material in progress and sync errors. Prompt the user to fix Git authentication when you receive `SyncError::AuthRequired { remote }`. Other Git and process failures surface as `SyncError::Git`. An SSH passphrase prompt can still wait for cancellation in a terminal-launched build. Fogbow scrubs inherited `GIT_SSH_COMMAND`. Configure an SSH command through Git's `core.sshCommand`. [Progress and redaction](../crates/fogbow-git/src/progress.rs)
 
 ### Push
 
@@ -62,11 +62,11 @@ Call `push(&PushOptions, progress, cancel)` on the branch to publish. An omitted
 | `FastForward`, `Forced`, `New`, `Deleted`, `UpToDate` | Git reports the outcome for that ref. |
 | `Rejected(Reject::NonFastForward { fetch_first })` | The update would overwrite divergent history. The flag records Git's request to fetch first. |
 | `Rejected(Reject::StaleLease)` | The remote tip differs from the expected lease. |
-| `Rejected(Reject::NotIntegrated)` | The lease names a commit unreachable from HEAD and the local branch's reflog tips. Tempest returns before sending any refs or tags. |
+| `Rejected(Reject::NotIntegrated)` | The lease names a commit unreachable from HEAD and the local branch's reflog tips. Fogbow returns before sending any refs or tags. |
 | `Rejected(Reject::AlreadyExists)`, `Rejected(Reject::Other(_))` | Git rejected this ref because it exists or for another reported reason. |
 | `RemoteRejected(_)` | The remote rejected the update and supplied a reason. |
 
-Force-with-lease is explicit in `PushOptions::force_with_lease`. Tempest reads the expected OID from the matching local tracking ref and gives Git that exact lease. An empty lease expects a new remote branch. For a lease with an OID, Tempest requires it to be an ancestor of HEAD or of a tip in the local branch's reflog. A fetch alone can advance the tracking ref and still produce `NotIntegrated`. The reflog check allows a rewrite such as rebasing a previously pushed branch. Git checks the same lease against the current remote tip when the push reaches it.
+Force-with-lease is explicit in `PushOptions::force_with_lease`. Fogbow reads the expected OID from the matching local tracking ref and gives Git that exact lease. An empty lease expects a new remote branch. For a lease with an OID, Fogbow requires it to be an ancestor of HEAD or of a tip in the local branch's reflog. A fetch alone can advance the tracking ref and still produce `NotIntegrated`. The reflog check allows a rewrite such as rebasing a previously pushed branch. Git checks the same lease against the current remote tip when the push reaches it.
 
 `Tags::None` is the default and overrides `push.followTags`. `Tags::All` sends all local tags. `Tags::CurrentBranch` follows missing annotated tags reachable from the pushed branch and excludes lightweight tags.
 
@@ -86,7 +86,7 @@ Force-with-lease is explicit in `PushOptions::force_with_lease`. Tempest reads t
 
 An ignored file that would be overwritten produces `SyncError::Git(GitError::IgnoredCheckout { path })`.
 
-Cancellation can be reported after the remote has accepted a push. Repeating the same push can then return `UpToDate` for the refs Git already accepted. Cancellation terminates every process in the operation's process group, with SIGTERM first and a two-second grace period. A SIGKILL fallback can leave an `objects/incoming-*` quarantine directory in a bare repository. Git manages its detached `credential-cache` daemon, which intentionally persists outside that group. Remote maintenance and an SSH `ControlPersist` master can also outlive the process group. [Process runner](../crates/tempest-process/src/stream.rs)
+Cancellation can be reported after the remote has accepted a push. Repeating the same push can then return `UpToDate` for the refs Git already accepted. Cancellation terminates every process in the operation's process group, with SIGTERM first and a two-second grace period. A SIGKILL fallback can leave an `objects/incoming-*` quarantine directory in a bare repository. Git manages its detached `credential-cache` daemon, which intentionally persists outside that group. Remote maintenance and an SSH `ControlPersist` master can also outlive the process group. [Process runner](../crates/fogbow-process/src/stream.rs)
 
 The sync outcome enums are exhaustive. Branch on the typed variants and reserve diagnostic strings for display.
 
@@ -111,11 +111,11 @@ For a partial rollback, pass the displayed `WorktreeVsHead` `FileDiff` to `rollb
 
 Hunk rollback snapshots the full working file, reverse-applies the selected patch in an isolated scratch worktree and checks the actual worktree and index against the expected result. A mismatch attempts to restore both to their pre-apply state. Unexpected working bytes are saved first. If Git rejected a stale patch and recovery succeeded, the call returns `StalePatch`. Use `HistoryStore::revisions` to find any saved edit for the file, with the newest revision first. Other recovery errors name the Local History revision when one was saved. If the bytes cannot be saved or change again during recovery, the worktree is left as found. On success the action is `HunksReverted`.
 
-Call `history.restore(&repository.worktree().join(path), revision.id)` on the `HistoryStore` using the appropriate reported revision. History uses the existing parent directory to identify the file. Recovery is bounded by local-history retention. Restoring bytes writes the worktree. Stage the recovered file explicitly if it should go back into the index. [Rollback API](../crates/tempest-git/src/rollback.rs) · [Local history core](local-history.md)
+Call `history.restore(&repository.worktree().join(path), revision.id)` on the `HistoryStore` using the appropriate reported revision. History uses the existing parent directory to identify the file. Recovery is bounded by local-history retention. Restoring bytes writes the worktree. Stage the recovered file explicitly if it should go back into the index. [Rollback API](../crates/fogbow-git/src/rollback.rs) · [Local history core](local-history.md)
 
 ## Calling from the UI
 
-Tempest opens a Git session after project and worktree trust are settled. The session serializes
+Fogbow opens a Git session after project and worktree trust are settled. The session serializes
 writes and refreshes status after each write, on save and when a watcher reports external changes.
 
 1. Open a trusted `Repository` and run its commands on a background executor. Serialize checkout, sync, rollback and other writes for the worktree. Save pending editor buffers and hold autosave for selected rollback paths until the result is known. Git and external tools can still race separate checks and writes.
@@ -123,7 +123,7 @@ writes and refreshes status after each write, on save and when a watcher reports
 3. For park, update and unpark, open a `ParkStore` and save the selected tracked changes with `ParkStore::save`. Keep its entry ID while running `update_project`. Resolve and continue any stopped sequence or abort it before calling `ParkStore::restore`. Set `remove_when_clean` if the entry should be removed on clean restoration. Use the existing conflict model if unpark returns `RestoreOutcome::Conflicted`. Keep the saved entry available when update is blocked or fetching fails.
 4. For destructive rollback, confirm the selected files or displayed hunks. Treat deletion of added or untracked files as separate opt-in actions. Reload affected buffers and status after the call and make the reported revision IDs available for undo.
 
-The [branch widget](../crates/tempest-ui/src/state/vcs.rs) maps typed sync outcomes to status
+The [branch widget](../crates/fogbow-ui/src/state/vcs.rs) maps typed sync outcomes to status
 text or a dialog. It offers Update Project for push rejections and Resolve Conflicts when
 update stops in a merge. It displays the paths that block an update and the sync core’s redacted
 error text. A first push with one configured remote selects that remote and Git sets the upstream.
@@ -144,11 +144,11 @@ so cancellation and shutdown reap their Git processes.
 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.
 
-`conflict_three_way(entry)` uses the object IDs from an `Entry::Conflicted` status entry. Stage 1 is the base, stage 2 is ours (HEAD), and stage 3 is theirs. During a rebase, ours refers to the upstream side onto which commits are being replayed. A both-modified conflict with three text blobs yields `ThreeWay::Regions` from a diff3 preview made in a temporary directory outside the worktree. Other conflict kinds and blobs containing NUL yield `ThreeWay::Sides` with the available whole-file contents. The preview leaves the working file and index intact. [Conflict API](../crates/tempest-git/src/conflict.rs)
+`conflict_three_way(entry)` uses the object IDs from an `Entry::Conflicted` status entry. Stage 1 is the base, stage 2 is ours (HEAD), and stage 3 is theirs. During a rebase, ours refers to the upstream side onto which commits are being replayed. A both-modified conflict with three text blobs yields `ThreeWay::Regions` from a diff3 preview made in a temporary directory outside the worktree. Other conflict kinds and blobs containing NUL yield `ThreeWay::Sides` with the available whole-file contents. The preview leaves the working file and index intact. [Conflict API](../crates/fogbow-git/src/conflict.rs)
 
 ## Commit log
 
-`log(LogQuery)` walks from HEAD, from HEAD plus all branch and tag refs, or from explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/tempest-git/src/log.rs) · [Lane assignment](../crates/tempest-git/src/graph.rs)
+`log(LogQuery)` walks from HEAD, from HEAD plus all branch and tag refs, or from explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/fogbow-git/src/log.rs) · [Lane assignment](../crates/fogbow-git/src/graph.rs)
 
 `log_filtered` passes the author and commit-message fields of `LogFilter` to Git as case-insensitive literal matches. Path filters use literal paths relative to the worktree and keep the graph connected through Git's rewritten parents. A page with an author or message filter has `graph: false` and flat rows. `log_more_cancellable` resumes with the same filter. Both methods take a `Cancel` and report cancellation as an interrupted I/O error.
 
@@ -158,13 +158,13 @@ so cancellation and shutdown reap their Git processes.
 
 `file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. File history includes combined changes introduced by merge resolutions and pages over commits that produced a path change. Folder history shows merge changes relative to the first parent. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.
 
-`range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. Deleted lines between surviving selected lines do not contribute their own history. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
+`range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. Deleted lines between surviving selected lines do not contribute their own history. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/fogbow-git/src/history.rs)
 
 `range_history_contents` takes the same range in supplied buffer bytes and maps it against the HEAD commit captured at the start of the read. Mapping treats CRLF and LF as equivalent. A path absent from HEAD is entirely uncommitted. Buffer history, `file_history_cancellable`, and `folder_history_cancellable` take a `Cancel` and report cancellation as an interrupted I/O error.
 
 ## Blame
 
-`blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Combining both options returns a `GitError` before Git starts. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
+`blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Combining both options returns a `GitError` before Git starts. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/fogbow-git/src/blame.rs)
 
 `blame_cancellable` accepts the same options and a `Cancel`. Cancellation reaps the Git child and returns an interrupted I/O error.
 
@@ -176,7 +176,7 @@ The stack is shared across the repository's worktrees. `stash_save` saves change
 
 Apply, pop and drop take a stash commit ID. Apply returns the conflicting paths when Git leaves conflicts. Pop leaves the entry on a conflict. After a clean apply with an unsuccessful drop, pop returns `dropped: false` and the reason in `drop_error`. A stale drop includes the dropped ID and restore status so callers can recover without applying again.
 
-Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Tempest attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. A restored entry moves to `stash@{0}`. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/tempest-git/src/stash.rs)
+Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Fogbow attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. A restored entry moves to `stash@{0}`. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/fogbow-git/src/stash.rs)
 
 `stash_push` takes `StashSaveOptions`. Set `keep_index` to retain staged changes in the index and worktree, and `include_untracked` to capture untracked files. `stash_changes(oid, cancel)` requires an ID on the stash stack. It returns tracked changes against the stash base and additions from the untracked parent. These additions have an empty left side and the untracked parent's full ID on the right.
 
@@ -186,7 +186,7 @@ Drop re-reads the stack before dropping by index and checks Git's reported commi
 
 `ParkStore::save` takes selected paths or selected text hunks in one modified file. It refuses a selected path when staged changes differ from the worktree, then checks that the patch can be reverse-applied before publishing it. After publishing, it reverse-applies the patch, verifies the resulting files and unstages the selected paths. If that reverse apply fails, the entry and patch remain available. Park records the combined worktree changes against HEAD. The original staging assignments are discarded. `ParkStore::list` returns entries newest first and `ParkStore::drop` removes the stored entry and patch.
 
-`ParkStore::restore` checks whether the patch applies directly, then uses Git's three-way apply when needed. A direct restore writes to the worktree. A three-way restore can update the index and leaves unmerged stages for `conflict_three_way` when paths conflict. `RestoreOutcome` reports clean application, conflicting paths or failure. An entry is removed only after a clean restore when removal was requested. `ParkStore::import` checks an external patch against the current worktree and stores it without a base commit. [Parked changes API](../crates/tempest-git/src/park.rs)
+`ParkStore::restore` checks whether the patch applies directly, then uses Git's three-way apply when needed. A direct restore writes to the worktree. A three-way restore can update the index and leaves unmerged stages for `conflict_three_way` when paths conflict. `RestoreOutcome` reports clean application, conflicting paths or failure. An entry is removed only after a clean restore when removal was requested. `ParkStore::import` checks an external patch against the current worktree and stores it without a base commit. [Parked changes API](../crates/fogbow-git/src/park.rs)
 
 ## Operations
 
@@ -221,7 +221,7 @@ When reading the sequence fails with an I/O error, the snapshot still returns st
 | `git.history.selection` | Show History for Selection | Line range |
 | `git.blame` | Annotate with Blame | Path |
 
-[Operations API](../crates/tempest-git/src/operation.rs)
+[Operations API](../crates/fogbow-git/src/operation.rs)
 
 ## Watching the Git directory
 
@@ -262,7 +262,7 @@ same name and configures its upstream.
 `delete_branch(name, false)` uses Git’s merged-branch check and returns `DeleteOutcome::NotMerged`
 if the check refuses deletion. After confirmation, `delete_branch(name, true)` can remove that
 reference. Git protects branches checked out in another worktree, and the core also refuses to
-delete the current branch. [Branch API](../crates/tempest-git/src/branch.rs)
+delete the current branch. [Branch API](../crates/fogbow-git/src/branch.rs)
 
 ## Clone
 
@@ -272,7 +272,7 @@ Git resolves relative source paths from the destination's parent. Clone disables
 transport and uses the same progress, cancellation and credential handling as sync. On failure or
 cancellation, cleanup waits for Git to exit, removes a directory the call created, and empties a
 pre-existing destination while preserving the directory itself. Open the result through the normal
-project trust flow. [Clone API](../crates/tempest-git/src/clone.rs)
+project trust flow. [Clone API](../crates/fogbow-git/src/clone.rs)
 
 ## Line staging
 

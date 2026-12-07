@@ -1,4 +1,4 @@
-<h1 align="center"><img src="crates/tempest-ui/assets/brand/fogbow-app-icon.svg" width="56" valign="middle" alt=""> Tempest</h1>
+<h1 align="center"><img src="crates/fogbow-ui/assets/brand/fogbow-app-icon.svg" width="56" valign="middle" alt=""> Fogbow</h1>
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat" alt="License MIT OR Apache-2.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS-555555?style=flat" alt="Platform macOS">
@@ -17,7 +17,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="Tempest editing a TypeScript file, with the project tree, a type error hover and the problem counter">
+  <img src="docs/images/hero-light.png" alt="Fogbow editing a TypeScript file, with the project tree, a type error hover and the problem counter">
 </picture>
 
 Open a web project to edit code, find symbols and review changes in one window.
@@ -167,11 +167,11 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 
 ```sh
 fixtures/ts-sample/prepare.sh
-cargo build --release -p tempest
-target/release/tempest fixtures/ts-sample
+cargo build --release -p fogbow
+target/release/fogbow fixtures/ts-sample
 ```
 
-**Bundle Tempest.app** with `scripts/bundle-app.sh`. The default output is `target/release/bundle/Tempest.app`.
+**Bundle Fogbow.app** with `scripts/bundle-app.sh`. The default output is `target/release/bundle/Fogbow.app`.
 
 **First run.** Choose **Trust** for the fixture and open `src/session/store.ts`. Look for the red underline on line 22 and **TypeScript 5.9.3** with the ready dot in the status bar.
 
@@ -228,7 +228,7 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 
 ## Project status
 
-Tempest 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
+Fogbow 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
 CSS Modules, JavaScript language level, database tools, the HTTP client, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
 
@@ -241,15 +241,15 @@ See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
 
 ## License
 
-Tempest is licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Fogbow is licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 [Third-party notices](THIRD-PARTY-NOTICES.md) record the licenses of dependencies and bundled assets.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Tempest by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Fogbow by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 ## Acknowledgements
 
 - **GPUI** (`gpui-pre` and `gpui-pre-platform`), **gpui-component** and **alacritty_terminal** are Apache-2.0.
-- **Tree-sitter** (including its bundled grammars) and **Tokio** are MIT. Tempest depends directly on **Ropey** 1.x (MIT).
+- **Tree-sitter** (including its bundled grammars) and **Tokio** are MIT. Fogbow depends directly on **Ropey** 1.x (MIT).
 - **IBM Plex Mono** is SIL OFL-1.1. Bundled **Lucide** icons carry ISC and MIT notices.
 
-[Third-party notices](THIRD-PARTY-NOTICES.md) · [Bundled assets](crates/tempest-ui/assets/README.md)
+[Third-party notices](THIRD-PARTY-NOTICES.md) · [Bundled assets](crates/fogbow-ui/assets/README.md)

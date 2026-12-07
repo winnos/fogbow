@@ -1,7 +1,7 @@
 # Test-runner core
 
-`tempest-test` is a GPUI-free backend for Jest, Vitest, Karma, Mocha, Playwright and Cypress.
-[Public exports](../crates/tempest-test/src/lib.rs)
+`fogbow-test` is a GPUI-free backend for Jest, Vitest, Karma, Mocha, Playwright and Cypress.
+[Public exports](../crates/fogbow-test/src/lib.rs)
 
 ## Detection
 
@@ -17,12 +17,12 @@ under `node_modules/.bin`. A declared runner with no executable has
 same precedence order. `detect_all` lists every kind declared or installed
 in the bounded ancestry, in precedence order. Leave `TestRequest.runner`
 unset to use `detect`, or specify a kind from `detect_all`. Detection reads
-files without launching a process or requiring folder trust. [Detection implementation](../crates/tempest-test/src/detect.rs)
+files without launching a process or requiring folder trust. [Detection implementation](../crates/fogbow-test/src/detect.rs)
 
 ## Listing tests
 
 `list_tests` scans the supplied JavaScript, JSX, TypeScript or TSX text using
-the `tempest-syntax` tree-sitter grammars. It accepts unsaved editor text.
+the `fogbow-syntax` tree-sitter grammars. It accepts unsaved editor text.
 It recognizes `describe` and `suite` as suites, `it` and `test` as tests,
 and the `.only`, `.skip` and `.todo` modifiers. A call is marked `dynamic`
 when it uses `.each` or its name must be computed at runtime. Lines are
@@ -36,10 +36,10 @@ Mocha's `exports` interface is outside static listing. Playwright lists
 named `test.skip` and `test.fixme` declarations. Hooks, steps and
 configuration calls are excluded from Playwright listings.
 Karma adds Jasmine's `fdescribe` and `fit` as focused declarations, and
-`xdescribe` and `xit` as skipped declarations. During a run, Tempest uses
+`xdescribe` and `xit` as skipped declarations. During a run, Fogbow uses
 the Mocha dialect if the evaluated Karma config enables Mocha and omits
 Jasmine.
-[Listing implementation](../crates/tempest-test/src/discover.rs)
+[Listing implementation](../crates/fogbow-test/src/discover.rs)
 
 ## Running
 
@@ -69,80 +69,80 @@ and joins them with a space for Jest and Mocha or ` > ` for Vitest.
 Several name chains in a file form alternatives in the same expression.
 Whole-file runs omit the name pattern.
 
-Karma uses a private wrapper config that loads `TEMPEST_KARMA_CONFIG` and
-adds the Tempest reporter. Tempest looks for `karma.conf.js` and
+Karma uses a private wrapper config that loads `FOGBOW_KARMA_CONFIG` and
+adds the Fogbow reporter. Fogbow looks for `karma.conf.js` and
 `karma.conf.cjs` in the package directory, then in its `.config/` directory.
 An omitted `basePath` uses the user config's directory, and relative values
 resolve from the same directory. The wrapper uses the project's configured
-browsers. It passes `TEMPEST_KARMA_GREP` through the Jasmine and Mocha
+browsers. It passes `FOGBOW_KARMA_GREP` through the Jasmine and Mocha
 adapters. Each scope starts Karma once. A file selection narrows explicitly
 listed `.test.*` and `.spec.*` files when the selected spec is listed that
 way. File selections with dynamic names run without grep and filter the
-results by attributed path. If Karma emits results and Tempest cannot match
+results by attributed path. If Karma emits results and Fogbow cannot match
 any to the selected scope, the run is incomplete and returns a nonzero code.
 
 Playwright uses one extra `playwright test --list` invocation per scoped
 run to obtain the evaluated test root from the reporter. The preflight
-uses the trusted package and supports cancellation. Tempest terminates the
+uses the trusted package and supports cancellation. Fogbow terminates the
 preflight after 60 seconds and falls back to a whole-file selection. A test-list line
 contains a path relative to that root followed by its title chain,
 delimited by ` › `. Whole-file lines contain the path alone. Titles
 containing a delimiter, newline or surrounding whitespace use the
 whole-file form. Test lists require a Playwright config in the package
 directory. If the preflight fails or the path cannot be expressed in a
-list under the reported root, Tempest uses a whole-file selection and
+list under the reported root, Fogbow uses a whole-file selection and
 filters the results by exact path and title. Playwright's `--grep` is used only for debug launches.
 
-Cypress runs headlessly with Tempest's embedded reporter in place of the
+Cypress runs headlessly with Fogbow's embedded reporter in place of the
 feature spec's `--reporter json`. Each selected file gets a separate `--spec`
 invocation. Because Cypress interprets that argument as a comma-separated list
 of globs, paths containing `*`, `?`, `[`, `]`, `{`, `}`, `!`, `(`, `)`, `,` or
-`\` return `UnselectablePath` before any invocation. Tempest applies exact name
+`\` return `UnselectablePath` before any invocation. Fogbow applies exact name
 chains to events and reports after Cypress runs the selected file. The project's
 video and screenshot settings apply.
 
-Tempest reads the first `cypress.config.*` in the package directory in
+Fogbow reads the first `cypress.config.*` in the package directory in
 `ts`, `js`, `mjs`, `cjs`, `mts`, `cts` order. It scans the exported object or
 the object passed to `defineConfig` for `e2e`, `component` and their literal
 `specPattern` strings or string arrays. It defaults to
 `cypress/e2e/**/*.cy.{js,jsx,ts,tsx}` and `**/*.cy.{js,jsx,ts,tsx}`,
 respectively, when a pattern is absent or computed. If the config is absent,
-unreadable, oversized or does not expose either mode, Tempest runs e2e mode.
+unreadable, oversized or does not expose either mode, Fogbow runs e2e mode.
 A selected spec uses the matching mode, with e2e taking precedence when both
 match. An unmatched selection uses the sole declared mode when available,
-and e2e otherwise. An all-tests run starts with e2e when planned. Tempest
+and e2e otherwise. An all-tests run starts with e2e when planned. Fogbow
 skips a mode whose literal pattern matches no files outside `node_modules`
 and hidden directories. If the scan reaches its 10,000-entry budget,
 Cypress resolves the spec list for all declared modes.
 For absent or computed patterns, Cypress resolves the spec list. If every
-declared mode is skipped, Tempest returns `NoCypressSpecs`.
-[Command construction](../crates/tempest-test/src/command.rs)
+declared mode is skipped, Fogbow returns `NoCypressSpecs`.
+[Command construction](../crates/fogbow-test/src/command.rs)
 
 ## Streaming and the final report
 
-Tempest writes its reporter and sets the JSON report path in a private
+Fogbow writes its reporter and sets the JSON report path in a private
 temporary directory outside the project. Mocha, Playwright and Cypress read that
-path from `TEMPEST_TEST_REPORT`. The reporter emits one JSON record
-per stdout line, prefixed by the per-run `TEMPEST_TEST_MARKER`. A test can
+path from `FOGBOW_TEST_REPORT`. The reporter emits one JSON record
+per stdout line, prefixed by the per-run `FOGBOW_TEST_MARKER`. A test can
 read the marker and forge a record, which can only affect the displayed
 tree. Jest, Vitest, Mocha, Playwright and Cypress use the runner's JSON report at
 exit. When there is no usable report, the tree keeps the streamed results
 and `complete` is false.
 Ordinary stdout and stderr are delivered as output events.
-[Execution implementation](../crates/tempest-test/src/run.rs)
+[Execution implementation](../crates/fogbow-test/src/run.rs)
 
 Jest and Vitest supply optional per-test durations in their streamed
-results and final JSON reports. Tempest rounds them to whole milliseconds
+results and final JSON reports. Fogbow rounds them to whole milliseconds
 and exposes them as `duration_ms` on the report and result tree.
 Vitest's `onUserConsoleLog` hook attributes console output to individual
-tests by task id. Tempest streams it as `TestOutput` with a stdout or
+tests by task id. Fogbow streams it as `TestOutput` with a stdout or
 stderr flag and keeps the text on the test node, including after the
 final report arrives. Starting that test again clears its prior output.
 
-With the Tempest reporter, non-verbose Jest buffers the test console messages
-and supplies them at the end of each file. Tempest writes those messages to
+With the Fogbow reporter, non-verbose Jest buffers the test console messages
+and supplies them at the end of each file. Fogbow writes those messages to
 stderr. In verbose mode, which Jest can select automatically for a single
-test file, Jest writes the messages to stderr directly. Tempest leaves the
+test file, Jest writes the messages to stderr directly. Fogbow leaves the
 buffer alone in that mode, so each message is printed once.
 For a selected Jest test, the available details are its failure messages
 and locations plus the file invocation's stdout and stderr. An all-files
@@ -158,12 +158,12 @@ each project and combines matching tests across projects, with failed
 ahead of passed and skipped.
 
 Karma sends the served source paths and the full name chain of each finished
-spec. Tempest matches those chains to declarations in the served project
+spec. Fogbow matches those chains to declarations in the served project
 files outside `node_modules`. A file selection prefers the selected file
 when it declares an ambiguous chain or uses dynamic titles for an unmatched
 chain. Other unmatched or ambiguous chains and browser errors are
-attributed to the user config file. Tempest skips indexing and grep discovery
-for source files over 1 MiB. Tempest builds its report
+attributed to the user config file. Fogbow skips indexing and grep discovery
+for source files over 1 MiB. Fogbow builds its report
 from the attributed results and emits one `FileFinished` per file at exit.
 
 Cypress starts a separate Mocha run for each spec. The embedded reporter
@@ -186,12 +186,12 @@ also marks the file failed, including when the file could not be loaded.
 
 Failure text ends before the stack frames. The failure location uses the
 first stack frame in the test file, with a column when available, and falls
-back to the test's own line. [Tree implementation](../crates/tempest-test/src/tree.rs)
-[Report parsing](../crates/tempest-test/src/report.rs)
+back to the test's own line. [Tree implementation](../crates/fogbow-test/src/tree.rs)
+[Report parsing](../crates/fogbow-test/src/report.rs)
 
 ## Filtered runs
 
-Runners can include unselected tests in filtered reports. Tempest filters
+Runners can include unselected tests in filtered reports. Fogbow filters
 results by file and name chain and merges single-test
 and failed-rerun results into the existing tree. Rerun-failed uses the tree's
 failed selections and applies the path and name filters in a separate
@@ -205,7 +205,7 @@ the remaining invocations from starting. Jest's
 package's manifest within the project, including packages hoisted within that
 root. It uses the same exact name filter as a normal run. Jest runs in-band
 with a one-day test timeout. Vitest disables its test timeout. Neither command
-adds the Tempest reporter.
+adds the Fogbow reporter.
 
 ## Coverage
 
@@ -217,9 +217,9 @@ provides it.
 | Runner | Flags and requirements |
 | --- | --- |
 | Jest | `--coverage --coverageReporters=json --coverageDirectory=<dir>` |
-| Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. Tempest passes `--coverage.provider=istanbul` when only Istanbul is installed. |
-| Karma | The wrapper adds the `karma-coverage` reporter. `TEMPEST_KARMA_COVERAGE` names the private directory for `coverage-final.json`. Install `karma-coverage` within the package ancestry and configure instrumentation in the user's `preprocessors`. |
-| Mocha | Tempest starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
+| Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. Fogbow passes `--coverage.provider=istanbul` when only Istanbul is installed. |
+| Karma | The wrapper adds the `karma-coverage` reporter. `FOGBOW_KARMA_COVERAGE` names the private directory for `coverage-final.json`. Install `karma-coverage` within the package ancestry and configure instrumentation in the user's `preprocessors`. |
+| Mocha | Fogbow starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
 | Playwright | A coverage request returns `CoverageUnavailable` before any runner process starts. |
 | Cypress | A coverage request returns `CoverageUnavailable` before any runner process starts. |
 
@@ -239,7 +239,7 @@ outside the Karma run path.
 `parse_istanbul` and `parse_lcov` import reports independently of a test
 run. Relative paths resolve against the supplied base, and only files
 inside the project root are included. An invalid lcov record makes the
-result incomplete while valid records are retained. [Coverage implementation](../crates/tempest-test/src/coverage.rs)
+result incomplete while valid records are retained. [Coverage implementation](../crates/fogbow-test/src/coverage.rs)
 
 ## Limits
 
@@ -260,10 +260,10 @@ result incomplete while valid records are retained. [Coverage implementation](..
   to the config file when Karma serves only the bundle. Karma has no
   running state per test.
 - Cypress needs an additional plugin such as `@cypress/grep` for filtering by
-  test name. Tempest runs the whole file for a single-test selection. A failed
+  test name. Fogbow runs the whole file for a single-test selection. A failed
   rerun launches Cypress once per file. Linux requires Xvfb. Launchpad and
   `cypress open` are outside the backend.
-- Tempest does not evaluate Cypress configs to choose a testing mode. Computed
+- Fogbow does not evaluate Cypress configs to choose a testing mode. Computed
   mode declarations fall back to e2e, and computed spec patterns use the mode's
   default for file classification.
 - The backend runs on Unix.
@@ -300,9 +300,9 @@ fixtures/karma-sample/prepare.sh
 fixtures/mocha-sample/prepare.sh
 fixtures/playwright-sample/prepare.sh
 fixtures/cypress-sample/prepare.sh
-cargo test -p tempest-test
-cargo test -p tempest-test karma_runs_in_chrome_headless -- --ignored --nocapture
-cargo test -p tempest-test cypress -- --ignored --nocapture
+cargo test -p fogbow-test
+cargo test -p fogbow-test karma_runs_in_chrome_headless -- --ignored --nocapture
+cargo test -p fogbow-test cypress -- --ignored --nocapture
 ```
 
 Detection, listing, command, reporter, report and tree tests run without
@@ -310,8 +310,8 @@ Node.js, as do the fake-runner tests. A fake-runner test checks that a
 streamed result arrives while the runner is still alive. The real
 integration tests require Node.js and the prepared runners. Each affected
 case prints a `skipped:` line if a prerequisite is missing.
-[Runner tests](../crates/tempest-test/tests/test/run.rs)
-[Real integration tests](../crates/tempest-test/tests/test/real.rs)
+[Runner tests](../crates/fogbow-test/tests/test/run.rs)
+[Real integration tests](../crates/fogbow-test/tests/test/real.rs)
 
 ## Out of scope
 
@@ -359,7 +359,7 @@ from its row menu. The menu also offers Debug and Run with Coverage where the
 runner supports them. The failure output shows stack frames and links
 project-local frames to the source. Use **Show N more** to expand a long stack.
 
-When a package contains both Playwright and another runner, Tempest chooses per
+When a package contains both Playwright and another runner, Fogbow chooses per
 file. Files that import `@playwright/test` or are under Playwright's configured
 `testDir` use Playwright.
 
@@ -405,7 +405,7 @@ cancels the mark and keeps the previous query.
 ### Test and subject
 
 Press ⇧⌘T in a JavaScript or TypeScript file to open its test or subject.
-Tempest looks for sibling `.test` and `.spec` files and matching names in
+Fogbow looks for sibling `.test` and `.spec` files and matching names in
 `__tests__`. It checks the current extension before the other JavaScript
 and TypeScript extensions. One match opens directly. With several matches,
 use the arrow keys and Enter or click a row. When no file matches, the status
@@ -433,7 +433,7 @@ file.
 
 ## pytest
 
-Tempest recognizes pytest projects from `pytest.ini`, `conftest.py`,
+Fogbow recognizes pytest projects from `pytest.ini`, `conftest.py`,
 `[tool.pytest.ini_options]` in `pyproject.toml`, or pytest installed in the
 selected environment. Static discovery looks for `test_*.py` and `*_test.py`.
 It lists `test_*` functions and methods on `Test*` classes, as well as test

@@ -1,6 +1,6 @@
 # CSS Modules
 
-`tempest-cssmodules` extracts classes from CSS, SCSS and Less module stylesheets.
+`fogbow-cssmodules` extracts classes from CSS, SCSS and Less module stylesheets.
 `Dialect::from_path` recognizes `.module.css`, `.module.scss` and `.module.less`.
 Use `CssModule::parse(text, dialect)` with the current stylesheet buffer.
 
@@ -70,7 +70,7 @@ The dash modes consume runs of hyphens and uppercase the next character. The
 camelCase modes also consume underscores. A final separator run stays. The
 transform preserves existing case outside separator runs and treats case
 boundaries as ordinary text. Bundlers that split case boundaries or normalize
-the first letter can differ. For example, Tempest produces `FooBarBaz` from
+the first letter can differ. For example, Fogbow produces `FooBarBaz` from
 `.FooBar-baz`, `fooBARBaz` from `.fooBAR-baz`, and `foo-` from `.foo-`.
 
 ## Completion and go-to-definition
@@ -78,14 +78,14 @@ the first letter can differ. For example, Tempest produces `FooBarBaz` from
 1. Call `member_at(project_root, importer, source, offset)` with the absolute
    JS or TS path and its current source text. Convert UTF-16 editor positions
    to UTF-8 byte offsets in the caller. The query uses the existing JS/TS
-   grammar from [tempest-syntax](../crates/tempest-syntax/src/lib.rs).
+   grammar from [fogbow-syntax](../crates/fogbow-syntax/src/lib.rs).
 2. Read the `CssModuleImport` from the returned `MemberQuery`. For `./` and
    `../` specifiers, its `path` is populated only if the result stays inside
    the canonical project root. That check includes existing and dangling
    symlinks. A confined path can refer to an unsaved stylesheet. For
    non-relative aliases such as
    `@/button.module.css`, the UI can pass the `specifier` to
-   [tempest-resolve](../crates/tempest-resolve/src/lib.rs) under its project-trust
+   [fogbow-resolve](../crates/fogbow-resolve/src/lib.rs) under its project-trust
    rules. If confinement rejects a relative import, skip it.
 3. Get the stylesheet buffer or file text in the caller and pass it to
    `CssModule::parse` with the import's `dialect`.
@@ -105,8 +105,8 @@ including an incomplete trailing dot. Bracket access, local binding shadowing
 and `require()` are outside this query. The UI can merge these results with
 language-server completions and definitions. The
 [layering gate](../scripts/check-layering.sh) excludes the transitive
-`tempest-syntax` dependency from `tempest-lsp`, so the integration belongs in
-`tempest-ui`.
+`fogbow-syntax` dependency from `fogbow-lsp`, so the integration belongs in
+`fogbow-ui`.
 
 ## Parser choice
 

@@ -30,4 +30,4 @@ if [ ! -f "$adapter/src/dapDebugServer.js" ]; then
 fi
 
 quoted_adapter=$(printf '%s' "$adapter" | sed 's/[\\"$`]/\\&/g')
-printf 'export TEMPEST_JS_DEBUG="%s"\n' "$quoted_adapter"
+printf 'export FOGBOW_JS_DEBUG="%s"\n' "$quoted_adapter"

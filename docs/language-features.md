@@ -1,6 +1,6 @@
 # Language features
 
-Tempest uses a TypeScript language server for JavaScript and TypeScript
+Fogbow uses a TypeScript language server for JavaScript and TypeScript
 intelligence. Install and trust a server as described in
 [folder trust and the language server](getting-started.md#folder-trust-and-the-language-server).
 Editing remains available when language support is off.
@@ -211,7 +211,7 @@ In the **Project Tree**, use **Rename**, **Move** (F6) or **Copy** (F5) on the
 selected file or folder. Move and Copy take an existing destination folder
 inside the project, and Copy also takes a name. With a ready TypeScript
 server, Rename and Move update affected imports and Copy updates relative
-imports inside the copy. Tempest reports when it cannot update imports.
+imports inside the copy. Fogbow reports when it cannot update imports.
 Drag-and-drop move is unavailable.
 
 **Refactor Preview** groups edits by file and shows the selected diff. Clear
@@ -277,9 +277,9 @@ starts above 20,000,000 bytes; see [large files](getting-started.md#large-projec
 ## Optimize Imports
 
 Press ⌃⌥O or choose **Edit → Optimize Imports** in a writable JavaScript or
-TypeScript editor with a ready language server. Tempest asks the server to
+TypeScript editor with a ready language server. Fogbow asks the server to
 remove unused imports, then sort and merge the remaining imports. With a
-server that only offers sorting and merging, Tempest runs that pass alone.
+server that only offers sorting and merging, Fogbow runs that pass alone.
 The command edits the active file and one Undo restores the original imports.
 
 ## JSON diagnostics and schemas
@@ -303,7 +303,7 @@ Large-file mode and invalid UTF-8 disable JSON validation. See the
 
 A document's `$schema` takes precedence over ordered `json.schemas` mappings
 in user settings and the built-in associations. Map a file glob to an
-absolute path, a `~/` path, an HTTP(S) URL or a catalogue short name. Tempest's
+absolute path, a `~/` path, an HTTP(S) URL or a catalogue short name. Fogbow's
 own settings and keymap paths have schemas generated from their registries.
 See [editor schema associations](json.md#editor-schema-associations).
 
@@ -386,7 +386,7 @@ available and a bounded text scan otherwise.
 ## Complete Current Statement
 
 Press **Shift+Command+Enter** in JavaScript or TypeScript to close missing
-parentheses, brackets, or braces. Tempest uses the file’s effective semicolon
+parentheses, brackets, or braces. Fogbow uses the file’s effective semicolon
 rule. In Auto, it detects the convention from existing statements. The caret
 moves to the next line, indented inside a newly opened block.
 One undo restores the changes at all carets.
@@ -427,7 +427,7 @@ the new server publishes. **None** hides them.
 ## Power Save Mode
 
 Choose **Power Save Mode** from the File menu, Command Palette or status-bar
-highlighting menu. Tempest saves the choice per project. While it is on, the
+highlighting menu. Fogbow saves the choice per project. While it is on, the
 status bar displays **Power Save** and shows only the dimmed icon for the
 highlighting level. Click the **Power Save** indicator to turn the mode off.
 
@@ -437,18 +437,18 @@ documentation. **Syntax Only** and **None** also pause inlay hints, usage
 highlighting, and automatic context-action checks for the current file.
 
 Under Power Save the outline, breadcrumbs and structure update on save.
-Tempest can still load the first outline for a document. File Structure
+Fogbow can still load the first outline for a document. File Structure
 can request the current symbols at any time.
 
 Go to Definition, **Ctrl+Space** completion, Reformat Code, Show Context
 Actions, Signature Help, and **F1** documentation stay available. The
 TypeScript server still analyses every open file after each edit. Power Save
-stops Tempest's own background requests.
+stops Fogbow's own background requests.
 
 ## TypeScript server memory
 
 On macOS the TypeScript status widget shows the resident memory of the server
-and its wrapper. Tempest samples their process group every five seconds while
+and its wrapper. Fogbow samples their process group every five seconds while
 the server is ready. The status bar rounds readings to 10 MB below 1 GB and to
 one decimal place from 1 GB onward. Hover for the TypeScript and wrapper totals and
 the active heap limit. The readout uses a warning colour when the group's
@@ -462,7 +462,7 @@ When a tsserver child exits unexpectedly under `typescript-language-server`
 6.1.0, the wrapper reports the exit code and signal on stderr. It throws before
 its asynchronous log writer can send the queued `window/logMessage` exit line.
 
-When Tempest detects an out-of-memory stop, it skips the automatic retry and
+When Fogbow detects an out-of-memory stop, it skips the automatic retry and
 the TypeScript status widget shows the limit that was in use.
 Click **Restart with N MB** to save the higher limit and
 restart. Click the notice text to open the menu with **Restart with More
@@ -473,8 +473,8 @@ with More Memory** when a higher limit is available.
 The next limit is the first higher value in 3072, 4096, 6144, 8192, 12288 and
 16384 MB that fits within half the Mac’s physical memory. Auto starts from 4096
 MB on this ladder. If no higher value fits, the notice says the server is already
-at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
-fixes the limit and hides the button. If Tempest cannot save the new limit, the
+at the largest limit for this Mac. A positive `FOGBOW_TSSERVER_MAX_MEMORY_MB`
+fixes the limit and hides the button. If Fogbow cannot save the new limit, the
 notice stays available and its tooltip shows the reason.
 
 ## Surround With
@@ -510,7 +510,7 @@ In a JavaScript, TypeScript, JSX or TSX file with completion available, type a d
 
 Press Tab or Enter on a template row to expand it. When several expressions end at the dot, the expression chooser highlights the selected range. Use the arrow keys and Enter to choose. Matching carets expand together when each location supports the chosen template. Each expansion uses that line’s indentation and is undone in one step. Tab moves through editable snippet stops and then to the final caret position.
 
-Statement templates apply to whole expression statements. In other positions, Tempest offers expression templates that fit the syntax. Power Save pauses automatic completion. Invoke completion manually to see templates while Power Save is on. Open **Completion → Postfix Templates** in Settings to enable or disable templates.
+Statement templates apply to whole expression statements. In other positions, Fogbow offers expression templates that fit the syntax. Power Save pauses automatic completion. Invoke completion manually to see templates while Power Save is on. Open **Completion → Postfix Templates** in Settings to enable or disable templates.
 
 | Key | Example |
 |---|---|
@@ -627,7 +627,7 @@ also stops the refactoring.
 Place the caret on the name of a JavaScript or TypeScript function, class, single variable
 declaration, type alias, interface, enum, class member or parameter. Press ⌘⌦, choose
 **Refactor → Safe Delete…**, or choose **Safe Delete…** under **More Refactorings** in
-**Refactor This…**. Tempest checks references and removes an unused declaration and its local
+**Refactor This…**. Fogbow checks references and removes an unused declaration and its local
 export entries. Removing a parameter uses the Change Signature engine to remove the corresponding
 arguments at call sites. Refactor Preview shows callers that need manual updates.
 
@@ -638,10 +638,10 @@ cancels. Cancel is focused when the dialog opens. **Delete Anyway** applies the 
 Undo restores the workspace edit.
 
 In the Project tree, select a JavaScript or TypeScript file and press ⌘⌦ or choose **Safe Delete…**
-from the context menu. Tempest searches project scripts, including open edits, for imports,
+from the context menu. Fogbow searches project scripts, including open edits, for imports,
 re-exports, literal dynamic imports and `require` calls. It resolves relative module paths and
 configured aliases. The dialog lists importers using project-relative paths. If a check is
-incomplete, Tempest shows the reason and waits for **Delete Anyway** or **Cancel**.
+incomplete, Fogbow shows the reason and waits for **Delete Anyway** or **Cancel**.
 
 Save pending edits to the selected file before deleting it. Safe Delete moves it to Trash and
 records a Local History snapshot. Press ⌘Z in the Project tree, then confirm to restore the file.
@@ -717,7 +717,7 @@ unavailable, rerun the action from the active editor.
 
 ## Web languages
 
-Tempest highlights CSS (`.css`), SCSS (`.scss`), Less (`.less`), and HTML
+Fogbow highlights CSS (`.css`), SCSS (`.scss`), Less (`.less`), and HTML
 (`.html` and `.htm`) when you open a file. Stylesheets highlight selectors,
 properties, values, and at-rules, including SCSS and Less variables. HTML
 highlights tags, attributes, attribute values, and comments.
@@ -736,12 +736,12 @@ For a reproducible install, use `npm i -g vscode-langservers-extracted@4.10.0`.
 The package provides `vscode-css-language-server` for CSS, SCSS and Less,
 and `vscode-html-language-server` for HTML.
 
-In a trusted folder, Tempest first checks the project's `node_modules/.bin`
+In a trusted folder, Fogbow first checks the project's `node_modules/.bin`
 for the matching server, then checks the app's PATH. In an untrusted folder,
 it uses a PATH executable and Node.js from outside the project. It also
 removes project directories from PATH and clears `NODE_OPTIONS` and
 `NODE_PATH` before launching the server. Finder and Dock launches have a
-shorter PATH. See the [Tempest.app setup note](getting-started.md#tempestapp) for
+shorter PATH. See the [Fogbow.app setup note](getting-started.md#fogbowapp) for
 launching with your terminal's PATH.
 
 Syntax highlighting and editing work without a server, including the line
@@ -764,10 +764,10 @@ updates from edits until save.
 
 F12 finds stylesheet definitions for classes, custom properties, SCSS
 variables, mixins and placeholders, and Less variables and mixins. Class
-tokens in HTML `class` and static JSX `className` values also resolve. Tempest
+tokens in HTML `class` and static JSX `className` values also resolve. Fogbow
 searches the current file first, then local `@use`, `@import` and `@forward`
 targets, then the project. A qualified SCSS reference searches the module
-named by its `@use` namespace. Tempest recognises Sass partials and directory
+named by its `@use` namespace. Fogbow recognises Sass partials and directory
 index files. When a search tier has multiple targets, the chooser lists
 their project-relative paths. A stylesheet with no local result can use
 the CSS language server. JSX without a stylesheet target falls through to
@@ -788,7 +788,7 @@ character or prefix. Point at a property, tag or attribute, or use Show Hover
 completion and pointer documentation. Both commands remain available.
 
 Reformat Code (⌥⌘L) uses the project's declared Prettier when enabled. When
-Prettier is disabled or undeclared, Tempest uses the primary language server.
+Prettier is disabled or undeclared, Fogbow uses the primary language server.
 Enable `actionsOnSave.reformatWeb` to run the same formatter on ⌘S.
 
 See [Reformat Code](format-and-lint.md#reformat-code).
@@ -831,7 +831,7 @@ original text. One Undo restores the literal after a committed session.
 ### Tailwind CSS
 
 Install `@tailwindcss/language-server` in the project and trust the folder.
-Tempest detects a v3 `tailwind.config.*` in the root or beneath a directory
+Fogbow detects a v3 `tailwind.config.*` in the root or beneath a directory
 whose `package.json` declares `tailwindcss`. It also detects a v4
 `@import "tailwindcss"` within the first 256 KiB of an indexed CSS file.
 Changes to these inputs are checked again on resume when Power Save Mode is on.
@@ -849,14 +849,14 @@ In a trusted Tailwind 3 or later project, a dotted Hint underline marks
 unknown classes in static, quoted HTML and JSX attributes. The check waits
 for typing to pause and for the server to map the open file to a Tailwind
 project. Dynamic expressions and generated class strings are skipped.
-Tempest checks project stylesheets for class definitions before showing
+Fogbow checks project stylesheets for class definitions before showing
 hints. Classes defined only in library or CDN stylesheets can still be flagged.
 
 Power Save Mode pauses these hints. Toggle **Show hints for unknown Tailwind
 classes** under **Languages → Web Languages**, or set
 `tailwind.lint.unknownClass` to `"off"`.
 
-Tempest also displays the server's lint rules as configured. The pinned
+Fogbow also displays the server's lint rules as configured. The pinned
 server supports `cssConflict`, `invalidApply`, `invalidScreen`,
 `invalidVariant`, `deprecatedAtRule`, `invalidConfigPath`,
 `invalidTailwindDirective`, `invalidSourceDirective`,
@@ -885,7 +885,7 @@ ordinary editor Tab order.
 
 In JavaScript and TypeScript, a line above each declaration shows its project-wide
 usage count. Classes and interfaces also show their implementation count when they
-have implementations. Tempest loads counts as the declarations come into view
+have implementations. Fogbow loads counts as the declarations come into view
 in the focused editor split.
 
 Code vision runs at the **All** highlighting level and pauses in Power Save Mode.
@@ -893,11 +893,11 @@ Set `editor.codeVision.enabled` to `false` in `settings.json` to hide it.
 
 ## Frameworks
 
-Tempest uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.
+Fogbow uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.
 
 ### Vue and Svelte files
 
-Vue templates and Svelte markup use HTML highlighting. Tempest highlights Vue mustache delimiters and Svelte expression delimiters and block keywords.
+Vue templates and Svelte markup use HTML highlighting. Fogbow highlights Vue mustache delimiters and Svelte expression delimiters and block keywords.
 
 | Block | Supported languages |
 |---|---|
@@ -910,7 +910,7 @@ Custom blocks, external `src` blocks, unsupported languages such as Pug, Sass an
 
 ### Framework language servers
 
-Install the server in your project. Tempest searches the project’s
+Install the server in your project. Fogbow searches the project’s
 `node_modules/.bin` first, then PATH.
 
 - Vue — `npm i -D @vue/language-server @vue/typescript-plugin typescript`
@@ -931,7 +931,7 @@ its session and clears its diagnostics.
 Vue 3 uses the Vue language server and the TypeScript language server together.
 Install matching versions of `@vue/language-server` and
 `@vue/typescript-plugin`. A project-local server prefers the project’s plugin.
-For a server found on PATH, Tempest first looks next to that server. The status
+For a server found on PATH, Fogbow first looks next to that server. The status
 menu shows any version mismatch.
 
 Template and style positions use the Vue server. Script positions use the
@@ -947,9 +947,9 @@ setup is verified with Volar 3.x. Volar 1.x is unsupported.
 ### Angular
 
 Install the Angular language server in the trusted project with
-`npm i -D @angular/language-server`. Tempest identifies Angular files by the
+`npm i -D @angular/language-server`. Fogbow identifies Angular files by the
 nearest applicable manifest declaring `@angular/core` or a matching project
-framework rule in `.tempest/frameworks.json`.
+framework rule in `.fogbow/frameworks.json`.
 
 In an external HTML template, Angular completion leads the HTML and Tailwind
 suggestions, Angular hover is added to the HTML card, and Go to Definition
@@ -977,7 +977,7 @@ The Project tree marks route files beneath `src/routes/` if the root
 as `(marketing)` drop out of the label, and parameters such as `[slug]` stay in
 it. The labels cover `+page.svelte`, `+layout.svelte`, and `+error.svelte` as well
 as the JavaScript and TypeScript forms of `+page`, `+page.server`, `+layout`,
-`+layout.server`, and `+server`. Tempest uses the standard routes directory.
+`+layout.server`, and `+server`. Fogbow uses the standard routes directory.
 
 ### Structure for Vue and Svelte files
 
@@ -989,12 +989,12 @@ folders, and Power Save pauses refreshes after edits.
 ## Python
 
 Open [the Python sample](../fixtures/python-sample) for a small training
-project with Python source, pytest tests and data-format examples. Tempest
+project with Python source, pytest tests and data-format examples. Fogbow
 requires folder trust to launch project-local interpreters and tools.
 
 ### Highlighting, comments and folding
 
-Tempest highlights `.py`, `.pyi` and `.pyw` with Tree-sitter. Both comment
+Fogbow highlights `.py`, `.pyi` and `.pyw` with Tree-sitter. Both comment
 commands toggle `#` at the start of the selected lines. Definitions, compound
 statements, multiline collections and multiline strings can fold through
 their final row. Reindent Lines preserves Python's significant whitespace.
@@ -1002,10 +1002,10 @@ their final row. Reindent Lines preserves Python's significant whitespace.
 ### Interpreters
 
 Click the Python status item or run **Python Interpreter** from the Command
-Palette. Tempest checks a saved choice, `.venv` (including uv and Poetry
+Palette. Fogbow checks a saved choice, `.venv` (including uv and Poetry
 environments), `venv`, Poetry, the configured `python.condaEnvironmentPath`
 and system `python3`, in that order. The current row is checked. The choice
-is stored per project under `python/v1` in Tempest's application data.
+is stored per project under `python/v1` in Fogbow's application data.
 
 If a uv project has no environment yet, use **Copy** beside `uv sync`.
 Broken virtualenv links have a repair command. A project interpreter
@@ -1013,7 +1013,7 @@ requires folder trust, and Power Save pauses the Poetry probe.
 
 ### Language server
 
-Tempest looks for `basedpyright-langserver` in the selected interpreter's
+Fogbow looks for `basedpyright-langserver` in the selected interpreter's
 environment and then on PATH. With no interpreter selection it tries
 `.venv/bin` and `venv/bin` before PATH. Choosing a different interpreter
 restarts the server and points it at the new Python executable.
@@ -1035,7 +1035,7 @@ A ready Python server can answer an explicit definition request in Power Save.
 
 ### Ruff
 
-Ruff reports lint diagnostics in the editor and Problems. Tempest looks in
+Ruff reports lint diagnostics in the editor and Problems. Fogbow looks in
 the selected environment before PATH in a trusted project. In an untrusted
 project, only an external PATH installation is eligible. Use the interpreter
 menu for Ruff's status and install command. The `ruff.enabled` setting
@@ -1105,10 +1105,10 @@ refreshes when you save.
 Folding covers multiline blocks, item bodies, parameter and argument lists,
 grouped imports, macro token trees, and block comments.
 
-In a trusted folder, Tempest starts one rust-analyzer session for the project
+In a trusted folder, Fogbow starts one rust-analyzer session for the project
 when you open a Rust file. It looks on Run's PATH, then asks rustup for the
 project toolchain's rust-analyzer. Install it with
-`rustup component add rust-analyzer` when needed. Tempest ships without the
+`rustup component add rust-analyzer` when needed. Fogbow ships without the
 server. Completion, including auto-imports, hover, and diagnostics work on
 open Rust files. Saving a Rust file lets rust-analyzer run its check-on-save.
 A rust-analyzer crash can be reported as out of memory by the shared
@@ -1140,10 +1140,10 @@ context actions. You can still open them on demand.
 Rust project detection starts with `Cargo.toml` in the opened folder and in
 its immediate subfolders. Opening a Rust file in a deeper crate adds its nearest
 `Cargo.toml` alongside those manifests. If an ancestor declares a Cargo
-workspace, Tempest leaves the crate to that workspace.
+workspace, Fogbow leaves the crate to that workspace.
 
 Power Save keeps rust-analyzer running and pauses native diagnostics and
-check-on-save. Tempest clears Rust diagnostics. When you leave Power Save,
-Tempest resynchronizes open Rust files and runs one workspace check.
+check-on-save. Fogbow clears Rust diagnostics. When you leave Power Save,
+Fogbow resynchronizes open Rust files and runs one workspace check.
 
 [Rust settings](settings.md#rust) covers the server path, arguments, check-on-save command, and Cargo features.

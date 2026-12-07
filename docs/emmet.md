@@ -1,13 +1,13 @@
 # Emmet
 
-`tempest-emmet` is Tempest's original Rust implementation of HTML, JSX/TSX
+`fogbow-emmet` is Fogbow's original Rust implementation of HTML, JSX/TSX
 and CSS abbreviation expansion.
 Expansion runs in memory with no filesystem access, network access or folder
-trust requirement. [Public exports](../crates/tempest-emmet/src/lib.rs)
+trust requirement. [Public exports](../crates/fogbow-emmet/src/lib.rs)
 
 ## In the editor
 
-Type an abbreviation and press Tab. Tempest handles linked HTML tag editing,
+Type an abbreviation and press Tab. Fogbow handles linked HTML tag editing,
 completion and the current snippet first, then tries Emmet, then skips an
 auto-inserted closer or indents. With marked IME text, Tab commits the mark.
 An expansion is one Undo step. The caret starts at the first edit point,
@@ -64,7 +64,7 @@ Explicit values override defaults. Defaults without a value and empty
 non-void elements get tab stops. JSX uses `className` and `htmlFor` in place
 of `class` and `for` and self-closes void elements. In JSX, `div.foo` produces
 `<div className="foo"></div>` with the first tab stop inside the element.
-[Markup renderer](../crates/tempest-emmet/src/markup.rs)
+[Markup renderer](../crates/fogbow-emmet/src/markup.rs)
 
 ## CSS abbreviations
 
@@ -94,7 +94,7 @@ The properties `color`, `background`, `background-color`, `border` and
 `text-decoration` accept hex colours of one, three or six digits. A single
 digit is repeated three times. Use `-` between values, `+` between declarations and a trailing
 `!` for `!important`. A bare property abbreviation gives its value a tab stop.
-[CSS tables and renderer](../crates/tempest-emmet/src/css.rs)
+[CSS tables and renderer](../crates/fogbow-emmet/src/css.rs)
 
 ## Expansion and limits
 
@@ -102,4 +102,4 @@ digit is repeated three times. Use `-` between values, `+` between declarations 
 text and byte offsets for the tab stops. Invalid input returns `EmmetError`
 with a byte offset. The snippet, including escapes and placeholders, is
 limited to 15 KiB (15,360 bytes). Larger expansions return `TooLarge`.
-[Snippet builder](../crates/tempest-emmet/src/snippet.rs)
+[Snippet builder](../crates/fogbow-emmet/src/snippet.rs)
