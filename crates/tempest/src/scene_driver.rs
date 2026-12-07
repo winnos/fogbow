@@ -56,6 +56,17 @@ pub fn start(
     }
     let status_items_scene = status_items_kind(scene);
     let rust_scene = rust_kind(scene);
+    let agent_chat_scene = agent_chat_kind(scene);
+    if let Some(kind) = agent_chat_scene {
+        // RuntimeTrust owns this support directory for the lifetime of the app.
+        let bin = crate::agent_fixture::stage(&trust_directory, kind).unwrap_or_else(|error| {
+            eprintln!("tempest-scene-failed: Agent Chat fixture: {error}");
+            std::process::exit(1);
+        });
+        view.update(cx, |view, cx| {
+            view.prepare_agent_chat_scene_driver(&bin, cx)
+        });
+    }
     if rust_scene.is_some() && !scene.name.ends_with("-live") {
         let run_path = std::env::var_os("PATH").unwrap_or_default();
         view.update(cx, |view, _| view.prepare_rust_scene_driver(run_path));
@@ -337,6 +348,7 @@ pub fn start(
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
         let mut rust_ready_frame = None;
+        let mut agent_chat_ready_frame = None;
         let mut scopes_ready_frame = None;
         let mut status_items_ready_frame = None;
         let mut python_ready_frame = None;
@@ -437,6 +449,11 @@ pub fn start(
                     }
                     if rust_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
+                        return false;
+                    }
+                    if let Some(kind) = agent_chat_scene
+                        && view.trust_dialog_visible() {
+                        view.answer_folder_trust(kind.requires_folder_trust(), cx);
                         return false;
                     }
                     if scopes_scene.is_some() && view.trust_dialog_visible() {
@@ -1045,6 +1062,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && rust_ready;
+            let agent_chat_ready = agent_chat_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| view.advance_agent_chat_scene(kind, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    agent_chat_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *agent_chat_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && agent_chat_ready;
             let scopes_ready = scopes_scene.is_none_or(|kind| {
                 let ready = foreground && steps_arranged && cx.update(|window, cx| {
                     view.update(cx, |view, cx| advance_scopes_scene(kind, view, window, cx))
@@ -1323,6 +1356,7 @@ fn arrange(
             Step::Rust(kind) => {
                 view.arrange_tree(tempest_ui::tree::TreeScene::Rust(kind.file()), cx)
             }
+            Step::AgentChat(_) => {}
         }
     }
 }
@@ -1810,6 +1844,13 @@ fn advance_frameworks_scene(
 fn rust_kind(scene: &Scene) -> Option<tempest_ui::state::rust_scenes::RustScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Rust(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn agent_chat_kind(scene: &Scene) -> Option<tempest_ui::state::agent_chat_scenes::AgentChatScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::AgentChat(kind) => Some(*kind),
         _ => None,
     })
 }

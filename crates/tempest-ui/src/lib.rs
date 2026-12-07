@@ -758,3 +758,7 @@ mod agent_settings_page;
 #[cfg(test)]
 mod agent_settings_page_tests;
 mod markdown_view;
+
+pub mod agent_chat_scenes;
+#[cfg(test)]
+mod agent_chat_scenes_tests;

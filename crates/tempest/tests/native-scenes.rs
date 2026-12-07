@@ -191,6 +191,39 @@ fn group_exists(group: i32) -> bool {
         || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
+#[test]
+fn agent_chat_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent-chat-sample");
+    for name in [
+        "agent-chat-empty",
+        "agent-chat-not-installed",
+        "agent-chat-untrusted",
+    ] {
+        let mut scene = Scene::start_fixture(name, &sample);
+        scene.wait_ready();
+        let support = fs::read_dir(&scene.runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("bin").is_dir())
+            .unwrap_or_else(|| panic!("{name}: staged PATH disappeared at ready"));
+        let root = scene._temp.path().join("agent-chat-sample");
+        for _ in 0..2 {
+            assert!(root.join("src/lib.rs").is_file(), "{name}");
+            assert!(support.join("bin").is_dir(), "{name}");
+            assert_eq!(
+                support.join("bin/claude").is_file(),
+                name != "agent-chat-not-installed"
+            );
+            assert!(!support.join("bin/claude.pid").exists(), "{name}");
+            thread::sleep(Duration::from_millis(120));
+        }
+    }
+}
+
 fn files(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut result = BTreeMap::new();
     for entry in fs::read_dir(root).unwrap() {

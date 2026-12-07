@@ -2356,3 +2356,14 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
 the passed icon on `greets_the_given_name`, and the failed icon on
 `greets_rust_by_default`.
+
+## Agent Chat
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `agent-chat-empty` | Squall Dark | The trusted, empty chat shows Claude Code and the focused composer. | pending-manager |
+| `agent-chat-empty` | Squall Light | The trusted, empty chat shows Claude Code and the focused composer. | pending-manager |
+| `agent-chat-not-installed` | Squall Dark | The install hint shows the Claude Code command and Copy. | pending-manager |
+| `agent-chat-not-installed` | Squall Light | The install hint shows the Claude Code command and Copy. | pending-manager |
+| `agent-chat-untrusted` | Squall Dark | The disabled chat explains that the project is untrusted. | pending-manager |
+| `agent-chat-untrusted` | Squall Light | The disabled chat explains that the project is untrusted. | pending-manager |

@@ -99,6 +99,7 @@ pub enum Step {
     StatusItems(StatusItemsScene),
     Python(super::python_scenes::PythonScene),
     Rust(super::rust_scenes::RustScene),
+    AgentChat(super::agent_chat_scenes::AgentChatScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
@@ -5182,6 +5183,36 @@ pub const SCENES: &[Scene] = &[
         tree_required: true,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "agent-chat-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Empty),
+        ],
+    },
+    Scene {
+        name: "agent-chat-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::NotInstalled),
+        ],
+    },
+    Scene {
+        name: "agent-chat-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Untrusted),
+        ],
     },
 ];
 
