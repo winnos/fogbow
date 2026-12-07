@@ -136,12 +136,12 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
         }
         GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid => {
             let source = directory.join("source");
-            let remote = directory.join("Tempest Demo.git");
+            let remote = directory.join("Fogbow Demo.git");
             fs::create_dir_all(&source)?;
             fs::create_dir(&remote)?;
             git(&remote, &["init", "--bare", "-b", "main"])?;
             git(&source, &["init", "-b", "main"])?;
-            fs::write(source.join("README.md"), "# Tempest Demo\n")?;
+            fs::write(source.join("README.md"), "# Fogbow Demo\n")?;
             git(&source, &["add", "--", "README.md"])?;
             git(&source, &["commit", "-m", "Add demo project"])?;
             let url = format!("file://{}", remote.display());
@@ -377,13 +377,14 @@ fn merge_scene_fixtures_leave_two_conflict_chunks() {
 fn clone_scene_fixture_has_a_bare_local_source() {
     let temporary = tempfile::tempdir().unwrap();
     let source = build(GitScene::CloneProgress, temporary.path()).unwrap();
+    assert_eq!(source.file_name().unwrap(), "Fogbow Demo.git");
     assert_eq!(
         git(&source, &["rev-parse", "--is-bare-repository"]).unwrap(),
         "true"
     );
     assert_eq!(
         git(&source, &["show", "HEAD:README.md"]).unwrap(),
-        "# Tempest Demo"
+        "# Fogbow Demo"
     );
     assert!(!source.with_extension("").exists());
 }

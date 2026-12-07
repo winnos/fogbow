@@ -414,7 +414,7 @@ impl Foundation {
         form.model.sync_directory();
         if kind == GitScene::CloneInvalid {
             form.model
-                .set_directory(&base.join("Missing folder").join("Tempest Demo"));
+                .set_directory(&base.join("Missing folder").join("Fogbow Demo"));
         } else if kind == GitScene::CloneProgress {
             // Keep the real local clone's last progress event visible for the capture.
             form.preview_progress = true;
