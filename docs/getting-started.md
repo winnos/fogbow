@@ -1,7 +1,8 @@
 # Getting started
 
-Fogbow is built from source. Run the commands in this guide from the
-repository root unless a step directs you to your own project.
+Fogbow is a general-purpose code editor for macOS. Build it from source and
+open a project folder. Run the commands in this guide from the repository root
+unless a step directs you to your own project.
 
 If you have an existing installation under the former name, read [Rename and
 data migration](rename-migration.md) before opening Fogbow.
@@ -19,6 +20,15 @@ Check that `xcrun -sdk macosx metal --version` works before building. The
 [toolchain record](toolchain-prerequisites.md) describes the development host.
 
 ## Build and run
+
+Build Fogbow and pass your project folder to the executable.
+
+```sh
+cargo build --release -p fogbow
+target/release/fogbow /absolute/path/to/project
+```
+
+To check the TypeScript language server, use the sample project.
 
 ```sh
 fixtures/ts-sample/prepare.sh
@@ -43,10 +53,10 @@ cp -R fixtures/ts-sample "$FOGBOW_COPY/ts-sample"
 target/release/fogbow "$FOGBOW_COPY/ts-sample"
 ```
 
-On first open, choose **Trust** for this known fixture. Expand the Project
-tree and open `src/session/store.ts`. The intentional type error on line 22
-should be underlined in red. The status bar should show **TypeScript 5.9.3**
-with the ready dot.
+To check the TypeScript fixture, choose **Trust** when it first opens. Expand
+the Project tree and open `src/session/store.ts`. The intentional type error
+on line 22 should be underlined in red. The status bar should show
+**TypeScript 5.9.3** with the ready dot.
 
 For a debug build and workspace tests, see the commands under
 [Build and test in CONTRIBUTING.md](../CONTRIBUTING.md#build-and-test).
@@ -85,8 +95,8 @@ open "$PWD/target/release/bundle/Fogbow.app" --args /absolute/path/to/project
 ```
 
 Finder and the Dock start the app with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
-The language server needs Node.js on the app's PATH. When the trusted
-project has no local TypeScript language server, the app also looks for
+The TypeScript language server needs Node.js on the app's PATH. When a
+trusted project has no local TypeScript language server, the app also looks for
 `typescript-language-server` on PATH. A missing Node.js executable on the
 app's PATH can cause the status bar to report **TypeScript server not found —
 npm i -g typescript-language-server typescript**. Quit Fogbow and launch it
@@ -103,12 +113,17 @@ Choose **Clone Repository** on the welcome screen or **Clone Repository…**
 from the Command Palette (⇧⌘P). After cloning, choose **Open** to go through
 the usual folder trust flow. [Clone steps](git-core.md#clone)
 
-## Folder trust and the language server
+<a name="folder-trust-and-the-language-server"></a>
+
+## Folder trust and language tools
 
 **Don't Trust** is the default choice and Fogbow asks again the next time
 you open the folder. **Trust** saves your approval for the canonical folder
-path. Fogbow checks a trusted project's local TypeScript server first, then
-looks on PATH. The server may use the project's TypeScript.
+path. Folder trust controls which project tools Fogbow can run.
+
+For JavaScript and TypeScript, Fogbow checks a trusted project's local
+TypeScript server first, then looks on PATH. The server may use the project's
+TypeScript.
 
 An untrusted folder can use a PATH server whose resolved executable is
 outside the project. Fogbow passes an explicit path to TypeScript outside
@@ -128,26 +143,30 @@ folder.
 PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" target/release/fogbow /path/to/project
 ```
 
-Trust controls how Fogbow chooses its server and TypeScript tools. Those
-tools run without a sandbox and may execute project code. Trust folders
-whose code you would run yourself.
+The language servers and project tools Fogbow starts in a trusted folder run
+without a sandbox and may execute project code. Trust folders whose code you
+would run yourself.
 
 Folder trust also controls whether Fogbow reads project import aliases,
 `.npmrc` files and File Watcher rules, and whether it launches watcher tools.
 Registry access requires a separate opt-in.
 [Alias resolution](alias-resolution.md) · [npm network policy](npm-version-hints.md) · [File Watchers](file-watchers.md)
 
-### Use your own project
+<a name="use-your-own-project"></a>
 
-In a trusted project, install TypeScript and its server locally or put an
-existing installation's `node_modules/.bin` on PATH before launching Fogbow.
-You manage the server installation yourself.
+### Set up language tools for your project
+
+Choose the tools for the files you work with.
+
+For JavaScript and TypeScript, install TypeScript and its server locally in a
+trusted project or put an existing installation's `node_modules/.bin` on PATH
+before launching Fogbow. You manage the server installation yourself.
 
 ```sh
 npm install --save-dev typescript-language-server@6.1.0 typescript@5.9.3
 ```
 
-For other languages, see the setup for [CSS and HTML](language-features.md#css-and-html-language-servers),
+See the setup for [CSS and HTML](language-features.md#css-and-html-language-servers),
 [Tailwind CSS](language-features.md#tailwind-css) and
 [Vue, Angular and Svelte](language-features.md#framework-language-servers).
 
@@ -158,12 +177,14 @@ For other languages, see the setup for [CSS and HTML](language-features.md#css-a
   [Rust setup](language-features.md#rust), [Cargo targets](run-scripts.md#cargo)
   and [Cargo tests](test-runner.md#cargo).
 
-### Restart the server
+<a name="restart-the-server"></a>
 
-Fogbow retries once after most server crashes. Use **Restart Language
-Server** from the Command Palette to start a new session and attach open
-documents with their current text, including unsaved edits. For memory
-settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
+### Restart language servers
+
+Fogbow retries once after most TypeScript server crashes. Use **Restart
+Language Server** from the Command Palette to restart the TypeScript server
+and attach open documents with their current text, including unsaved edits.
+For memory settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
 
 Use the [Python interpreter menu](language-features.md#language-server) and
 the [Rust status menu](language-features.md#rust) for their own restart actions.

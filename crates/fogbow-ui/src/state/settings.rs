@@ -166,7 +166,7 @@ settings_schema! {
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
     breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
     breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
-    inlay_enabled: bool, "editor.inlayHints.enabled", Boolean, true, None, "Show inline hints in TypeScript and JavaScript.";
+    inlay_enabled: bool, "editor.inlayHints.enabled", Boolean, true, None, "Show inline hints from the language server in files that support them.";
     inlay_parameter_names: bool, "editor.inlayHints.parameterNames", Boolean, true, None, "Show parameter names beside literal arguments.";
     inlay_variable_types: bool, "editor.inlayHints.variableTypes", Boolean, false, None, "Show inferred variable types.";
     inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
@@ -191,7 +191,7 @@ settings_schema! {
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
     postfix_enabled: bool, "editor.postfix.enabled", Boolean, true, None, "Offer postfix templates in JavaScript and TypeScript completion.";
     postfix_disabled: String, "editor.postfix.disabled", String, String::new(), None, "Postfix template keys to disable, separated by semicolons.";
-    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S.";
+    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "When saving with ⌘S, reformat file types that Fogbow pairs with a language server and that have no reformat setting of their own, using the project’s Prettier where it applies, otherwise that server.";
     tailwind_unknown_class: super::tailwind_unknown::Lint, "tailwind.lint.unknownClass", TailwindUnknownClass, super::tailwind_unknown::Lint::Hint, None, "Show hints for unknown Tailwind classes, or turn the check off.";
     stylelint_enabled: bool, "stylelint.enabled", Boolean, true, None, "Run the project’s Stylelint automatically for CSS, SCSS and Less.";
     actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";

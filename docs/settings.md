@@ -91,7 +91,7 @@ use their defaults. For example:
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 | `editor.postfix.enabled` | `true` | Boolean. Offer postfix templates in JavaScript and TypeScript completion. |
 | `editor.postfix.disabled` | `""` | String. Separate disabled template keys with semicolons, for example `"if;log"`. |
-| `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server, and Rust with rust-analyzer, when saving with ⌘S. |
+| `actionsOnSave.reformatWeb` | `false` | On ⌘S, reformat CSS, SCSS, Less, HTML, Vue and Svelte when Prettier or their language server is available, and Rust with rust-analyzer. |
 | `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
 | `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
@@ -879,7 +879,8 @@ enabled actions in order and then applies EditorConfig cleanup before writing
 the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
 undoes the changes made by the run. Save All, save-on-close and quit saves use
 the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
-SCSS, Less and HTML on ⌘S, or to format Rust with rust-analyzer on ⌘S.
+SCSS, Less, HTML, Vue and Svelte on ⌘S when Prettier or their language server
+is available, or to format Rust with rust-analyzer on ⌘S.
 The `actionsOnSave.reformat` setting controls JavaScript and TypeScript.
 
 Enable `actionsOnSave.reformatPython` to run Ruff followed by EditorConfig

@@ -144,8 +144,9 @@ the buffer unchanged and shows the reason in the status bar. Set
 The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
 `fogbow-format::run_on_save` helper described above is a separate library API.
-CSS, SCSS, Less, HTML and Rust reformat on ⌘S when `actionsOnSave.reformatWeb`
-is on. This setting defaults to off.
+`actionsOnSave.reformatWeb` enables reformatting on ⌘S for CSS, SCSS, Less,
+HTML, Vue and Svelte when Prettier or their language server is available.
+The setting also covers Rust and defaults to off.
 
 The status bar shows the current step and its position, such as
 `Save: Reformat (3/4)`. Click × to skip the remaining tool steps.

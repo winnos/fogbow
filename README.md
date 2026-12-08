@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/status-pre--release-yellow?style=flat" alt="Status pre-release">
 </p>
 <!-- Add stars, downloads and community badges after launch. -->
-<p align="center">A native macOS editor for TypeScript and JavaScript web projects, built in Rust.</p>
+<p align="center">A native macOS code editor, built in Rust.</p>
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a> ·
@@ -20,7 +20,7 @@
   <img src="docs/images/hero-light.png" alt="Fogbow editing a TypeScript file, with the project tree, a type error hover and the problem counter">
 </picture>
 
-Open a web project to edit code, find symbols and review changes in one window.
+Open a project folder to edit code, search files and review Git changes in one window.
 Run project scripts, debug JavaScript and inspect test results without leaving the workbench.
 
 <details>
@@ -91,6 +91,8 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 [Editor settings](docs/settings.md) · [Code folding](docs/code-folding.md) · [File saving](docs/file-saving.md)
 
 ### Language intelligence
+
+Language features vary by file type and available tools.
 
 - **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
 - **Python** supports project interpreter selection, basedpyright navigation and diagnostics, and Ruff linting and formatting.
@@ -171,7 +173,9 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 
 **Requirements.** macOS with Xcode and its Metal toolchain, Rust 1.90 or newer, and Python 3.10+ for scripts. The TypeScript server and fixtures need npm and Node.js 22.22.2 or later on the 22 line, or 24+. Development is verified on Apple silicon. Intel Macs are unverified.
 
-**Build and run** from the repository root.
+**Build and run** from the repository root. To open your own project, run
+`cargo build --release -p fogbow`, then `target/release/fogbow /absolute/path/to/project`.
+The commands below use the TypeScript fixture to check language-server setup.
 
 ```sh
 fixtures/ts-sample/prepare.sh
@@ -181,7 +185,7 @@ target/release/fogbow fixtures/ts-sample
 
 **Bundle Fogbow.app** with `scripts/bundle-app.sh`. The default output is `target/release/bundle/Fogbow.app`.
 
-**First run.** Choose **Trust** for the fixture and open `src/session/store.ts`. Look for the red underline on line 22 and **TypeScript 5.9.3** with the ready dot in the status bar.
+**TypeScript fixture check.** Choose **Trust** for the fixture and open `src/session/store.ts`. Look for the red underline on line 22 and **TypeScript 5.9.3** with the ready dot in the status bar.
 
 See [Getting started](docs/getting-started.md) for bundle launch commands, project tooling and troubleshooting.
 
@@ -250,7 +254,7 @@ CSS Modules, JavaScript language level, database tools, the HTTP client, plugins
 
 Use the Run selector and Run tool window for desktop command runs. The Run Anything library exposes suggestions and history to API callers.
 
-Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
+Documented follow-ups include rename and form checks for Angular templates and refactoring for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
 ## Contributing
 
