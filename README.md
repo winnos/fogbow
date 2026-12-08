@@ -109,7 +109,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Named scopes** filter Find in Files…, Replace in Files…, Find Usages, Project Errors and TODO. Create project scopes in Settings.
 - **Keep your place** with Recent Locations, bookmarks with mnemonics and descriptions, and an index of TODO comments.
 
-[Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
+[Navigation](docs/language-features.md#call-hierarchy-and-recent-locations) · [Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
 
 ### Refactoring and code generation
 

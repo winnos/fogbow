@@ -88,6 +88,19 @@ Scrollbar marks locate errors, warnings and information, with no hint marks,
 click action or tooltip. Deprecated text is struck through while retaining
 its diagnostic underline.
 
+## Call Hierarchy and Recent Locations
+
+With the caret on a supported symbol, choose **Call Hierarchy** (⌃⌥H).
+Switch between **Callers** and **Callees** and expand a symbol to load related
+calls. Select a result to see its call sites in the preview when visible.
+Press Enter to jump to the symbol itself on the root row or to the first
+call site for a caller or callee row.
+
+Open **Recent Locations** (⇧⌘E) and type to filter by snippet or path.
+Turn on **Show changed only** to list edit locations. Press Enter to jump
+to the selected entry. With the search field empty, press Backspace to
+remove the selected entry from the history.
+
 ## Completion
 
 Completion works in JavaScript, TypeScript, JSX and TSX. By default,
