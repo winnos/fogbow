@@ -257,30 +257,21 @@ fn display_path(path: &str, home: Option<&std::path::Path>) -> String {
         .unwrap_or_else(|| path.into())
 }
 fn body_runs(text: &str, a: &ThemeAdapter) -> Vec<TextRun> {
-    let normal = |len, code| TextRun {
-        len,
-        font: a.font(code, &a.scales.typography.ui_md, false),
+    vec![TextRun {
+        len: text.len(),
+        font: a.font(false, &a.scales.typography.ui_md, false),
         color: color(a.theme.color.text_secondary),
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
-    if let Some(start) = text.find("node_modules") {
-        vec![
-            normal(start, false),
-            normal("node_modules".len(), true),
-            normal(text.len() - start - "node_modules".len(), false),
-        ]
-    } else {
-        vec![normal(text.len(), false)]
-    }
+    }]
 }
 #[cfg(test)]
 mod tests {
-    use super::{body_runs, display_path};
+    use super::display_path;
     use crate::{
         input::tests::setup,
-        state::{dialog::Dialog, theme::Appearance},
+        state::dialog::Dialog,
         theme_adapter::{ThemeAdapter, length},
     };
     use gpui::TestAppContext;
@@ -295,15 +286,6 @@ mod tests {
             display_path("/Users/test-other/a", Some(home)),
             "/Users/test-other/a"
         );
-    }
-    #[test]
-    fn node_modules_uses_code_font_in_trust_body() {
-        let a = ThemeAdapter::new(Appearance::Dark);
-        let text = "folder (node_modules) to show errors";
-        let runs = body_runs(text, &a);
-        assert_eq!(runs.len(), 3);
-        assert_eq!(runs[1].len, "node_modules".len());
-        assert_eq!(runs[1].font.family, a.code_family());
     }
     #[gpui::test]
     fn trust_body_aligns_with_glyph_and_long_path_stays_on_one_line(cx: &mut TestAppContext) {
