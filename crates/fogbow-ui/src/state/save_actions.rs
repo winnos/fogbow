@@ -149,4 +149,28 @@ mod tests {
             [Step::Reformat, Step::Cleanup]
         );
     }
+
+    #[test]
+    fn vue_svelte_and_rust_documents_reformat_under_the_web_setting_only() {
+        let web_only = Settings {
+            actions_on_save_reformat_web: true,
+            ..Settings::default()
+        };
+        let general_only = Settings {
+            actions_on_save_reformat: true,
+            ..Settings::default()
+        };
+        for kind in [ServerKind::Vue, ServerKind::Svelte, ServerKind::Rust] {
+            assert_eq!(
+                Step::plan(&web_only, Some(kind)),
+                [Step::Reformat, Step::Cleanup],
+                "{kind:?}"
+            );
+            assert_eq!(
+                Step::plan(&general_only, Some(kind)),
+                [Step::Cleanup],
+                "{kind:?}"
+            );
+        }
+    }
 }
