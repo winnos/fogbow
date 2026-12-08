@@ -28,6 +28,9 @@ external services. For an offline Cargo invocation after caching dependencies, u
 or contact external services are opt-in.
 [Framework fixtures](fixtures/frameworks-live/README.md) · [Web fixtures](fixtures/web-sample/README.md)
 
+For the Rust native performance workflow, run `sh fixtures/rust-sample/prepare.sh`.
+See [Rust performance measurements](docs/performance-measurement.md#rust).
+
 `scripts/test-native-watch.sh` runs the ignored macOS FSEvents delivery tests.
 They can be slow on a loaded machine.
 

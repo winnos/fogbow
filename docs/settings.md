@@ -64,9 +64,9 @@ use their defaults. For example:
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
-| `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
+| `editor.breadcrumbs.enabled` | `true` | Show the symbol path beside the editor for supported languages |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
-| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript and JavaScript |
+| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript, JavaScript and Rust |
 | `editor.inlayHints.parameterNames` | `true` | Show parameter names beside literal arguments |
 | `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
 | `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
@@ -91,7 +91,7 @@ use their defaults. For example:
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 | `editor.postfix.enabled` | `true` | Boolean. Offer postfix templates in JavaScript and TypeScript completion. |
 | `editor.postfix.disabled` | `""` | String. Separate disabled template keys with semicolons, for example `"if;log"`. |
-| `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
+| `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server, and Rust with rust-analyzer, when saving with ⌘S. |
 | `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
 | `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
@@ -130,6 +130,9 @@ use their defaults. For example:
 | `agents.custom.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
 | `statusBar.items.agentChat` | `true` | Show Agent Chat in the status bar after a session starts. |
 <!-- /settings -->
+
+See [Status-bar items](status-bar-items.md#visibility-and-settings) for the
+controls, overflow menu and per-item visibility settings.
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
 `~/Library/Application Support/Fogbow/clipboard-history.json`, a per-user file
@@ -795,6 +798,9 @@ and Keymap in an editor tab. File › Close Project returns to welcome in the
 same window. Older Fogbow versions can trim the shared recent-projects list
 to 10 when they record a project.
 
+Double-click empty title-bar space or the title path to use the macOS
+title-bar action for that window.
+
 Fogbow saves tool window positions, visibility, and sizes for each opened
 folder in `layout/v1/<key>.json` under the application support directory. The
 key identifies the canonical folder so a symlink to the same folder uses the
@@ -873,8 +879,8 @@ enabled actions in order and then applies EditorConfig cleanup before writing
 the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
 undoes the changes made by the run. Save All, save-on-close and quit saves use
 the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
-SCSS, Less and HTML on ⌘S. The `actionsOnSave.reformat` setting controls
-JavaScript and TypeScript.
+SCSS, Less and HTML on ⌘S, or to format Rust with rust-analyzer on ⌘S.
+The `actionsOnSave.reformat` setting controls JavaScript and TypeScript.
 
 Enable `actionsOnSave.reformatPython` to run Ruff followed by EditorConfig
 cleanup on ⌘S in Python files. This setting defaults to off. The Python save
@@ -1058,11 +1064,11 @@ when it differs from the registry default and **default** when it matches.
 ## Settings dialog
 
 Open **TypeScript Server Settings…** from the Command Palette or the TypeScript
-status menu. The dialog lists **Editor → Code Style** and
-**Languages → TypeScript Server**. The TypeScript page shows the server's memory
-usage when available and the running heap limit. If you save a different limit
-in `settings.json`, the page prompts you to restart. **Restart TypeScript
-Server** closes the dialog and applies the saved limit.
+status menu to go straight to **Languages → TypeScript Server**. Use the
+sidebar to open the other settings pages described below. The TypeScript page
+shows the server's memory usage when available and the running heap limit. If
+you save a different limit in `settings.json`, the page prompts you to restart.
+**Restart TypeScript Server** closes the dialog and applies the saved limit.
 
 Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
 or press ⌘, to open the editable settings file.
@@ -1256,6 +1262,8 @@ debugpy, and pytest. **Copy** copies a missing tool's install command.
 The **Python language server enabled** and **Ruff enabled** switches control
 their respective servers. **Reformat with Ruff on save** is off by default.
 
+See [Python language server setup and restart](language-features.md#language-server).
+
 ## Rust
 
 Changing `rust.analyzer.path` or `rust.analyzer.arguments` restarts rust-analyzer.
@@ -1301,3 +1309,6 @@ found. Use **Copy** beside a missing agent's installation command.
 Select **Apply** to write the changed controls to `settings.json`. The Claude
 stream-json and ACP integrations were built from their protocol sources and
 tested with offline fixtures. Live CLI verification is pending.
+
+See [Agent Chat](agent-chat.md) for sending prompts, reviewing requests and
+reopening saved sessions.

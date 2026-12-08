@@ -148,6 +148,11 @@ so cancellation and shutdown reap their Git processes.
 
 ## Commit log
 
+Open **Git** (⌘9) and choose **Log**. Narrow the list with **Branch**,
+**Author**, **Path** or **Text**. Select a commit to see its changed files.
+Double-click a changed file, or select it and press Enter, to open its
+revision diff.
+
 `log(LogQuery)` walks from HEAD, from HEAD plus all branch and tag refs, or from explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/fogbow-git/src/log.rs) · [Lane assignment](../crates/fogbow-git/src/graph.rs)
 
 `log_filtered` passes the author and commit-message fields of `LogFilter` to Git as case-insensitive literal matches. Path filters use literal paths relative to the worktree and keep the graph connected through Git's rewritten parents. A page with an author or message filter has `graph: false` and flat rows. `log_more_cancellable` resumes with the same filter. Both methods take a `Cancel` and report cancellation as an interrupted I/O error.
@@ -171,6 +176,9 @@ so cancellation and shutdown reap their Git processes.
 In the editor, choose **Git → Annotate with Git Blame** to show the date and author at the left edge of the gutter. Hover a committed line for the message, or click it to reveal the commit in Git Log. Edits mark new and changed lines as **Not Committed Yet**. Annotations refresh on save or a repository change. Power Save pauses these refreshes and clears the lane after an edit until Power Save ends. Use **Git → Close Annotations** to hide the lane.
 
 ## Stashes
+
+In the **Git** tool window, choose **Stash** to see stored changes. Use
+**Stash Changes…** from the Command Palette to save a new entry.
 
 The stack is shared across the repository's worktrees. `stash_save` saves changes across the entire worktree, including outside the opened project folder. With `include_untracked`, Git removes the saved untracked files and can remove directories that become empty. If this removes the opened project directory, the next trust check fails. Open the containing worktree to list and restore the saved entry. Concurrent saves can cause the returned entry to refer to another session's save.
 
@@ -265,6 +273,14 @@ reference. Git protects branches checked out in another worktree, and the core a
 delete the current branch. [Branch API](../crates/fogbow-git/src/branch.rs)
 
 ## Clone
+
+Choose **Clone Repository** on the welcome screen or **Clone Repository…**
+from the Command Palette (⇧⌘P). Enter a repository URL or local path and a
+destination whose parent directory already exists. Choose a new directory
+or an empty one. Select **Clone** and follow the progress in the dialog. Use
+**Cancel** to stop the clone. When it finishes, choose **Open** to go through the
+[folder trust flow](getting-started.md#folder-trust-and-the-language-server)
+or **Not Now** to stay in the current window.
 
 `clone(url, destination, path_env, progress, cancel)` runs on a background thread before project
 trust is established. Its parent directory must exist and the destination must be absent or empty.

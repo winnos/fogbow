@@ -112,7 +112,8 @@ After ESLint stops following a second crash, the status bar shows the reason.
 ## Reformat Code
 
 Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript,
-TypeScript, CSS, SCSS, Less or HTML editor. One Undo restores the original text.
+TypeScript, CSS, SCSS, Less, HTML or Rust editor. One Undo restores the
+original text.
 
 For CSS, SCSS, Less and HTML, Fogbow uses declared Prettier first, then the
 primary CSS or HTML language server when Prettier is disabled or undeclared.
@@ -143,8 +144,8 @@ the buffer unchanged and shows the reason in the status bar. Set
 The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
 `fogbow-format::run_on_save` helper described above is a separate library API.
-CSS, SCSS, Less and HTML reformat on ⌘S when `actionsOnSave.reformatWeb` is on.
-This setting defaults to off.
+CSS, SCSS, Less, HTML and Rust reformat on ⌘S when `actionsOnSave.reformatWeb`
+is on. This setting defaults to off.
 
 The status bar shows the current step and its position, such as
 `Save: Reformat (3/4)`. Click × to skip the remaining tool steps.
@@ -250,11 +251,11 @@ available in Power Save Mode.
 ## Ruff
 
 Ruff reports Python diagnostics in the editor and in Problems alongside the
-Python type checker. In a trusted project Fogbow looks for Ruff in the
-selected Python environment, then on PATH. An untrusted project can use Ruff
-from an absolute PATH directory outside the project. The interpreter menu
-shows Ruff's status and offers a Copy button for the install command when
-Ruff is missing.
+Python type checker. In a trusted project Fogbow uses the
+[Python tool lookup order](language-features.md#language-server). An untrusted
+project can use Ruff from an absolute PATH directory outside the project.
+The interpreter menu shows Ruff's status and offers a Copy button for the
+install command when Ruff is missing.
 
 Use Ruff 0.5.3 or newer. Set `ruff.enabled` to `false` to disable the server.
 Power Save Mode pauses linting as you type and hides Ruff diagnostics until

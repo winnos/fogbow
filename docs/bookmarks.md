@@ -124,6 +124,10 @@ from the editor context menu to add or remove the bookmark on the caret line.
 
 ## Bookmarks tool window
 
+The desktop window shows line and file bookmarks with mnemonics and
+descriptions. Named-list management, per-branch sets and the breakpoint view
+are library APIs.
+
 Press ⌘2 or choose **View → Tool Windows → Bookmarks**. The left dock groups
 bookmarks by project-relative path. Use ↑ and ↓ to select a row, and ← and →
 to collapse or expand a group. Press Enter to open a bookmark or toggle a file

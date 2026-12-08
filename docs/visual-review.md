@@ -5,6 +5,8 @@ Release SHA-256: `8b7b165a96bbfe4a5548f367eb21da8a6e392c2ef7eec8ce1779a897b949c2
 The same binary produced `target/perf/final-{a,b,c}.txt`.
 Performance acceptance remains open; see [the measurement record](performance-measurement.md).
 
+The capture paths under `target/shots/` point to locally generated files excluded from Git.
+
 All PNG observations below are **self-checked, pending user look review**.
 No scene is user-approved by this record. Live-only checks are explicitly pending.
 The full-size originals are the review evidence; contact sheets only help navigation.

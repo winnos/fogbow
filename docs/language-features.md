@@ -47,6 +47,8 @@ tooltips show the effective bindings.
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
 supports headings, emphasis, lists, quotes, code and links; code blocks wrap.
+Fenced code blocks tagged with a supported language or file extension get
+syntax highlighting within the view's Markdown size limit.
 Only HTTP and HTTPS links open in the browser. Their tooltip shows the real
 URL; other schemes are inert. Images are not fetched. A tall card scrolls.
 The keyboard card follows the caret line and flips above it near the bottom.
@@ -85,6 +87,26 @@ count stays visible beside a nonzero count; both zero hides the widget.
 Scrollbar marks locate errors, warnings and information, with no hint marks,
 click action or tooltip. Deprecated text is struck through while retaining
 its diagnostic underline.
+
+## Call Hierarchy and Recent Locations
+
+With the caret on a supported symbol, choose **Call Hierarchy** (⌃⌥H).
+Switch between **Callers** and **Callees** and expand a symbol to load related
+calls. Select a result to see its call sites in the preview when visible.
+Press Enter to jump to the symbol itself on the root row or to the first
+call site for a caller or callee row.
+
+Open **Recent Locations** (⇧⌘E) and type to filter by snippet or path.
+Turn on **Show changed only** to list edit locations. Press Enter to jump
+to the selected entry. With the search field empty, press Backspace to
+remove the selected entry from the history.
+
+## Structure tool window
+
+Open **Structure** (⌘7) to keep the outline visible while you edit. Use the
+filter to narrow the tree. **Autoscroll** follows the caret, **Sort A–Z**
+sorts symbols by name, and **Fields** shows or hides fields where available.
+For a quick jump from a popup, use **File Structure…** (⇧⌘O).
 
 ## Completion
 
@@ -1013,10 +1035,10 @@ requires folder trust, and Power Save pauses the Poetry probe.
 
 ### Language server
 
-Fogbow looks for `basedpyright-langserver` in the selected interpreter's
-environment and then on PATH. With no interpreter selection it tries
-`.venv/bin` and `venv/bin` before PATH. Choosing a different interpreter
-restarts the server and points it at the new Python executable.
+In a trusted project, Fogbow looks for `basedpyright-langserver` and Ruff
+in the selected interpreter's environment first, then in the project's
+`.venv/bin` and `venv/bin`, and finally on PATH. Choosing a different
+interpreter restarts the server and points it at the new Python executable.
 
 The interpreter status carries the server's state. When basedpyright is
 missing, open the menu and use **Copy** beside the installation command.
@@ -1025,6 +1047,9 @@ The server requires a trusted folder. Use
 Pyright configuration starts in standard type-checking mode. Ruff owns
 unused-import and unused-variable diagnostics when enabled, and project
 type-checker configuration takes precedence.
+
+Choose **Restart Python Language Servers** from the Python interpreter menu
+to restart the basedpyright and Ruff sessions when the command is enabled.
 
 ### Go to Definition
 
@@ -1119,6 +1144,12 @@ server is ready and adds **starting**, **not installed**, **needs trust**,
 or **failed** as appropriate. Open the segment for details. When the
 server is missing, **Copy** copies the rustup command shown in the menu,
 including the project toolchain if rustup identified it.
+Choose **Restart Rust Language Server** from the Rust status menu when the
+session is ready and the command is enabled.
+
+Use **Reformat Code** to format with rust-analyzer, or enable
+`actionsOnSave.reformatWeb` to format Rust files on ⌘S.
+[Formatting and linting](format-and-lint.md#reformat-code)
 
 **Go to Definition** jumps to a Rust symbol's definition. When rust-analyzer
 returns several locations, choose a destination from the list.

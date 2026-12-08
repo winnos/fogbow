@@ -93,7 +93,10 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 ### Language intelligence
 
 - **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
+- **Python** supports project interpreter selection, basedpyright navigation and diagnostics, and Ruff linting and formatting.
+- **Rust** gets completion, navigation and diagnostics with rust-analyzer in trusted folders.
 - **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
+- **TOML, YAML and Markdown** support syntax highlighting, folding, Structure, breadcrumbs and language-specific comments.
 - **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
 - **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
 
@@ -104,9 +107,10 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Jump to files and symbols** with Go to File, Search Everywhere, File Structure and workspace symbol search.
 - **Move through code** with breadcrumbs, the Navigation Bar, Back/Forward and call hierarchy.
 - **Find and replace** in a selection, a file or the project, with regular expressions and a project replacement preview. Inspect references with Find Usages.
+- **Named scopes** filter Find in Files…, Replace in Files…, Find Usages, Project Errors and TODO. Create project scopes in Settings.
 - **Keep your place** with Recent Locations, bookmarks with mnemonics and descriptions, and an index of TODO comments.
 
-[Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
+[Navigation](docs/language-features.md#call-hierarchy-and-recent-locations) · [Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
 
 ### Refactoring and code generation
 
@@ -123,8 +127,10 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Debug JavaScript** with js-debug for Node.js and supported Chrome and Edge launches. Inspect breakpoints, stack frames, variables, watches and inline values.
 - **Run tests** from the gutter in recognized test files, then browse results and output and rerun tests in the Tests window. Debugging works with Jest, Vitest, Mocha and Playwright; Karma and Cypress runs have no debugger support.
 - **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
+- **Run Python** scripts and modules, debug with debugpy and run tests with pytest.
+- **Run Cargo** targets and tests from the workbench. Native Rust debugging and Cargo test coverage are unavailable.
 
-[Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
+[Run scripts](docs/run-scripts.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
 
 ### Git
 
@@ -140,8 +146,10 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Arrange tool windows** such as Project, Problems, Terminal, npm Scripts and Services in dock slots.
 - **Adjust the workspace** with Squall Dark and Light and per-project view modes. Use Quick Switch to change the theme or open the keymap for editing.
 - **Work in context** with scratch files and Code Vision counts for usages and implementations where supported.
+- **Use the status bar** to prevent idle sleep with Keep Awake, reach Terminals and Run, inspect listening ports and background tasks, and see Agent Chat activity. Choose which items to show and use the overflow menu when space is tight.
+- **Chat with an agent** in a trusted folder. Attach files or a selection, review tool requests and proposed edits, and reopen saved chats.
 
-[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision)
+[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision) · [Status-bar items](docs/status-bar-items.md) · [Agent Chat](docs/agent-chat.md)
 
 ### Power Save
 
@@ -187,18 +195,21 @@ If you have an existing installation under the former name, see [Rename and data
 | Editing | [File saving](docs/file-saving.md) | Disk conflicts, encoding and line endings |
 | Editing | [Find and replace](docs/find-and-replace.md) | Search Everywhere, in-file search, usages and replacement |
 | Editing | [Project search](docs/project-search.md) | Project-wide text search and replacement previews |
-| Editing | [Bookmarks](docs/bookmarks.md) | Named lists, mnemonics and per-branch sets |
+| Editing | [Bookmarks](docs/bookmarks.md) | Line and file bookmarks, mnemonics and descriptions |
 | Editing | [TODO index](docs/todo-index.md) | Comment markers and the TODO tool window |
 | Languages and frameworks | [Language features](docs/language-features.md) | Language servers, navigation, refactoring and Power Save |
+| Languages and frameworks | [Python](docs/language-features.md#python) | Interpreter selection, basedpyright and [Ruff](docs/format-and-lint.md#ruff) |
+| Languages and frameworks | [Rust](docs/language-features.md#rust) | rust-analyzer setup and editing in Cargo projects |
 | Languages and frameworks | [JSON](docs/json.md) | Dialects, schema resolution and diagnostics |
 | Languages and frameworks | [Emmet](docs/emmet.md) | Abbreviation expansion in HTML, JSX and CSS |
 | Languages and frameworks | [Framework mapping](docs/framework-mapping.md) | Framework detection and per-folder rules |
 | Languages and frameworks | [Alias resolution](docs/alias-resolution.md) | TypeScript and bundler import aliases |
 | Languages and frameworks | [Formatting and linting](docs/format-and-lint.md) | Project tools, code style and actions on save |
 | Run/debug/test | [Run scripts](docs/run-scripts.md) | npm scripts, run configurations and process controls |
-| Run/debug/test | [Run Anything](docs/run-anything.md) | Commands, suggestions and history |
 | Run/debug/test | [Debugger](docs/debugger.md) | js-debug setup, breakpoints and inspection |
 | Run/debug/test | [Test runner](docs/test-runner.md) | Runner setup, test results and coverage |
+| Run/debug/test | [Python configurations](docs/run-scripts.md#python-configurations) | Script and module runs, [debugpy](docs/debugger.md#python-adapter) and [pytest](docs/test-runner.md#pytest) |
+| Run/debug/test | [Cargo targets](docs/run-scripts.md#cargo) | Run configurations, gutter actions and [Cargo tests](docs/test-runner.md#cargo) |
 | Git and history | [Git](docs/git-core.md) | Diffs, commits, branch operations and history |
 | Git and history | [Local History](docs/local-history.md) | Revision retention, comparison and recovery |
 | Configuration | [Getting started](docs/getting-started.md) | Source builds, bundling and language-server setup |
@@ -207,7 +218,10 @@ If you have an existing installation under the former name, see [Rename and data
 | Configuration | [Named scopes](docs/scopes.md) | File sets for search, usages, problems and TODO |
 | Configuration | [npm version hints](docs/npm-version-hints.md) | Dependency metadata, cache and registry consent |
 | Configuration | [Dependency audit](docs/dependency-audit.md) | Explicit package audits, findings and remediation |
+| Workbench | [Status-bar items](docs/status-bar-items.md) | Keep Awake, terminals, ports, background tasks and overflow |
+| Workbench | [Agent Chat](docs/agent-chat.md) | Agent setup, context, permissions and saved sessions |
 | Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |
+| Backend libraries | [Run Anything core](docs/run-anything.md) | Runnable suggestions, execution and history APIs |
 | Backend libraries | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
 | Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
 | Backend libraries | [Database tools](docs/database-tools.md) | Drivers, queries and data transfer |
@@ -233,6 +247,8 @@ If you have an existing installation under the former name, see [Rename and data
 Fogbow 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
 CSS Modules, JavaScript language level, database tools, the HTTP client, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
+
+Use the Run selector and Run tool window for desktop command runs. The Run Anything library exposes suggestions and history to API callers.
 
 Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
