@@ -254,7 +254,7 @@ CSS Modules, JavaScript language level, database tools, the HTTP client, plugins
 
 Use the Run selector and Run tool window for desktop command runs. The Run Anything library exposes suggestions and history to API callers.
 
-Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
+Documented follow-ups include rename and form checks for Angular templates and refactoring for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
 ## Contributing
 
