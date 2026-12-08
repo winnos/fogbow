@@ -288,7 +288,7 @@ closed with Escape or a selection.
 A binding for `OpenRecent` opens the toolbar project menu with Open Recent
 expanded when recent projects are available.
 
-The TypeScript restart command in this table applies when the active tab
+The `RestartLanguageServer` command applies when the active tab
 [shows the TypeScript status widget](language-features.md#typescript-server-memory).
 
 <!-- actions -->
@@ -1076,7 +1076,8 @@ sidebar to open the other settings pages described below. The TypeScript page
 shows the server's memory usage when available and the running heap limit. If
 you save a different limit in `settings.json`, the page prompts you to restart.
 From any tab, **Restart TypeScript Server** closes the dialog and applies the
-saved limit.
+saved limit. If no TypeScript-served tab is open, it stops the old session
+and starts a new one when you next open a file it can serve.
 
 Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
 or press ⌘, to open the editable settings file.

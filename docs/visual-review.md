@@ -2273,6 +2273,12 @@ File Watchers follow them as the last rows.
 | `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 | `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 
+## Folder trust
+
+| Scene | Dark original | Light original | Expected in both themes |
+| --- | --- | --- | --- |
+| `dialog-trust` | pending-manager | pending-manager | The first paragraph of the language-neutral body explains what project tools and Git can run. The second advises when to trust a folder and explains what can still run without trust. The text fits without scrolling (DLG.6). |
+
 ## Status-bar items
 
 Run the ten scenes together with the release binary. The capture script renders each scene in Squall Dark and Squall Light.
@@ -2283,26 +2289,26 @@ scripts/shots.sh status-bar-items status-items status-items-idle status-items-na
 
 | Scene | Theme | Expected | State |
 | --- | --- | --- | --- |
-| `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
-| `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
+| `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. The left of the status bar is empty. | pending-manager |
+| `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. The left of the status bar is empty. | pending-manager |
 | `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
 | `status-items-idle` | Squall Light | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
 | `status-items-narrow` | Squall Dark | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
 | `status-items-narrow` | Squall Light | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
-| `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
-| `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
-| `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
-| `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
-| `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
-| `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
-| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
-| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
-| `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
-| `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
-| `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
-| `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
-| `status-items-overflow-menu` | Squall Dark | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
-| `status-items-overflow-menu` | Squall Light | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. The left of the status bar is empty. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. The left of the status bar is empty. | pending-manager |
+| `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. The left of the status bar is empty. | pending-manager |
+| `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. The left of the status bar is empty. | pending-manager |
+| `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. The left of the status bar is empty. | pending-manager |
+| `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. The left of the status bar is empty. | pending-manager |
+| `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. The left of the status bar is empty. | pending-manager |
+| `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. The left of the status bar is empty. | pending-manager |
+| `status-items-overflow-menu` | Squall Dark | At 472×900 points, the ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. The left of the status bar is empty. | pending-manager |
+| `status-items-overflow-menu` | Squall Light | At 472×900 points, the ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. The left of the status bar is empty. | pending-manager |
 
 ## Python and data formats
 

@@ -503,7 +503,9 @@ shows the widget. Click **Restart with N MB** to save the higher limit and
 restart. Click the notice text to open the menu with **Restart with More
 Memory** and **Restart Language Server**. The latter applies the configured
 limit as usual. The Command Palette also offers **Restart TypeScript Server
-with More Memory** from any tab when a higher limit is available.
+with More Memory** from any tab when a higher limit is available. If no
+TypeScript-served tab is open, the restart stops the old session and starts
+a new one when you next open a file it can serve.
 
 The next limit is the first higher value in 3072, 4096, 6144, 8192, 12288 and
 16384 MB that fits within half the Mac’s physical memory. Auto starts from 4096
