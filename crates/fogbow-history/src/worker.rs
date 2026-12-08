@@ -95,6 +95,7 @@ struct Jobs {
     external: VecDeque<Job>,
     closed: bool,
     finished: bool,
+    stopped: bool,
 }
 
 #[derive(Default)]
@@ -118,6 +119,22 @@ impl Queue {
     }
 }
 
+struct StopQueueOnExit<'a>(&'a Queue);
+
+impl Drop for StopQueueOnExit<'_> {
+    fn drop(&mut self) {
+        let pending = {
+            let mut jobs = self.0.jobs.lock().expect("history queue lock");
+            jobs.stopped = true;
+            (
+                std::mem::take(&mut jobs.writes),
+                std::mem::take(&mut jobs.external),
+            )
+        };
+        drop(pending);
+    }
+}
+
 /// Serializes history writes, serving saves before queued watcher batches.
 pub struct Worker {
     queue: Arc<Queue>,
@@ -130,6 +147,7 @@ impl Worker {
         thread::Builder::new()
             .name("fogbow-history".into())
             .spawn(move || {
+                let _stop_queue = StopQueueOnExit(&background);
                 fogbow_project::set_current_thread_utility_qos();
                 let mut expected = Expected::default();
                 while let Some(job) = background.next() {
@@ -144,23 +162,23 @@ impl Worker {
 
     /// Queue a write, in FIFO order with other writes.
     pub fn run(&self, job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static) {
-        self.queue
-            .jobs
-            .lock()
-            .expect("history queue lock")
-            .writes
-            .push_back(Box::new(job));
+        let mut jobs = self.queue.jobs.lock().expect("history queue lock");
+        if jobs.stopped {
+            return;
+        }
+        jobs.writes.push_back(Box::new(job));
+        drop(jobs);
         self.queue.ready.notify_one();
     }
 
     /// Queue a watcher batch behind pending writes, in FIFO order with other watcher batches.
     pub fn run_external(&self, job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static) {
-        self.queue
-            .jobs
-            .lock()
-            .expect("history queue lock")
-            .external
-            .push_back(Box::new(job));
+        let mut jobs = self.queue.jobs.lock().expect("history queue lock");
+        if jobs.stopped {
+            return;
+        }
+        jobs.external.push_back(Box::new(job));
+        drop(jobs);
         self.queue.ready.notify_one();
     }
 
@@ -298,7 +316,47 @@ fn external_file(root: &Path, relative: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::{cell::Cell, sync::mpsc};
+
+    #[test]
+    fn a_panicking_worker_drops_pending_and_new_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let history = ProjectHistory::open(
+            support.path(),
+            directory.path(),
+            crate::Retention::default(),
+        )
+        .unwrap();
+        let worker = Worker::spawn(Arc::new(history));
+        let (start_panic, wait_for_panic) = mpsc::channel();
+        worker.run(move |_, _| {
+            wait_for_panic.recv().unwrap();
+            panic!("intentional history worker panic");
+        });
+
+        let queue_sentinels = || {
+            let (write_done, write_finished) = mpsc::channel();
+            let (external_done, external_finished) = mpsc::channel();
+            worker.run(move |_, _| write_done.send(()).unwrap());
+            worker.run_external(move |_, _| external_done.send(()).unwrap());
+            [write_finished, external_finished]
+        };
+        let wait_for_sentinels = |receivers: [mpsc::Receiver<()>; 2]| {
+            receivers.map(|receiver| receiver.recv_timeout(Duration::from_secs(30)))
+        };
+        let disconnected = [Err(mpsc::RecvTimeoutError::Disconnected); 2];
+
+        let pending = queue_sentinels();
+        start_panic.send(()).unwrap();
+        assert_eq!(wait_for_sentinels(pending), disconnected, "pending jobs");
+        assert_eq!(
+            wait_for_sentinels(queue_sentinels()),
+            disconnected,
+            "jobs submitted after the worker stopped"
+        );
+        assert!(!worker.drain(Duration::ZERO));
+    }
 
     #[test]
     fn an_oversized_sparse_file_never_reaches_the_reader() {

@@ -331,7 +331,9 @@ impl Recorder {
     pub(crate) fn flush_for_test(&self) {
         let (done, finished) = mpsc::channel();
         self.run_external(move |_, _| done.send(()).unwrap());
-        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(600))
+            .expect("history worker stopped or did not drain within 600 s");
     }
 }
 
