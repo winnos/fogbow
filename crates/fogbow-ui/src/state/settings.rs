@@ -191,7 +191,7 @@ settings_schema! {
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
     postfix_enabled: bool, "editor.postfix.enabled", Boolean, true, None, "Offer postfix templates in JavaScript and TypeScript completion.";
     postfix_disabled: String, "editor.postfix.disabled", String, String::new(), None, "Postfix template keys to disable, separated by semicolons.";
-    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "When saving with ⌘S, reformat files handled by a language server that have no reformat setting of their own, using the project’s Prettier where it applies.";
+    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "When saving with ⌘S, reformat file types that Fogbow pairs with a language server and that have no reformat setting of their own, using the project’s Prettier where it applies, otherwise that server.";
     tailwind_unknown_class: super::tailwind_unknown::Lint, "tailwind.lint.unknownClass", TailwindUnknownClass, super::tailwind_unknown::Lint::Hint, None, "Show hints for unknown Tailwind classes, or turn the check off.";
     stylelint_enabled: bool, "stylelint.enabled", Boolean, true, None, "Run the project’s Stylelint automatically for CSS, SCSS and Less.";
     actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
