@@ -1,5 +1,5 @@
 {
-  "name": "tempest-tailwind-v4",
+  "name": "fogbow-tailwind-v4",
   "private": true,
   "devDependencies": {
     "@tailwindcss/language-server": "0.16.0",

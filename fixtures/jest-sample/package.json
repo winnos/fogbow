@@ -1,5 +1,5 @@
 {
-  "name": "tempest-jest-sample",
+  "name": "fogbow-jest-sample",
   "private": true,
   "version": "0.0.0",
   "devDependencies": {

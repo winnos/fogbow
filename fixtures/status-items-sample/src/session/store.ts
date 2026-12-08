@@ -1,1 +1,1 @@
-export const session = { name: "Tempest", ready: true };
+export const session = { name: "Fogbow", ready: true };

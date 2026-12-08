@@ -1,1 +1,1 @@
-export const Component = () => <section>Tempest</section>;
+export const Component = () => <section>Fogbow</section>;

@@ -24,7 +24,7 @@ export function formatGreeting(name: string): Greeting {
 }
 
 export function unusedGreeting(): Greeting {
-    return formatGreeting("Tempest");
+    return formatGreeting("Fogbow");
 }
 
 export class FormalGreeter implements Greeter {

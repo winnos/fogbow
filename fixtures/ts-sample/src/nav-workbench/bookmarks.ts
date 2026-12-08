@@ -8,4 +8,4 @@ export function greeting(name: string) {
   return `Hello, ${label}!`;
 }
 
-export const sample = greeting("Tempest");
+export const sample = greeting("Fogbow");

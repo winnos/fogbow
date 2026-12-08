@@ -15,7 +15,7 @@ mod tests {
 
     #[test]
     fn greets_the_given_name() {
-        assert_eq!(greeting_for(Some("Tempest")), "Hello, Tempest!");
+        assert_eq!(greeting_for(Some("Fogbow")), "Hello, Fogbow!");
     }
 
     #[test]

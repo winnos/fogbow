@@ -1,1 +1,1 @@
-export const logo = "Tempest";
+export const logo = "Fogbow";
