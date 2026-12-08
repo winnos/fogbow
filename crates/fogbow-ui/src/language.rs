@@ -54,9 +54,14 @@ thread_local! {
 
 impl Foundation {
     pub fn restart_language_server(&mut self, cx: &mut Context<Self>) -> bool {
+        let context = ActionContext {
+            // Recovery and settings can restart the session from any tab.
+            typescript_serves_active_document: true,
+            ..self.action_context()
+        };
         if !ActionId::RestartLanguageServer
             .spec()
-            .enabled(&self.action_context(), true)
+            .enabled(&context, true)
         {
             return false;
         }

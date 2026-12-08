@@ -735,6 +735,77 @@ fn typescript_status_stays_visible_for_an_invalid_utf8_typescript_tab(cx: &mut T
     shutdown(&owner, &mut v);
 }
 
+#[gpui::test]
+fn palette_restart_requires_a_typescript_served_tab(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let readme = fixture.root.join("README.md");
+    let rust = fixture.root.join("lib.rs");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    std::fs::write(&rust, "fn example() {}\n").unwrap();
+    let pid = owner.read_with(&v, |view, _| view.language_server_process_id().unwrap());
+    owner.update(&mut v, |view, _| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.run_environment = Some(fixture.environment.path.clone());
+    });
+
+    // A Rust tab also enables the separate web restart, which matches the same query.
+    for (path, expected) in [
+        (readme, None),
+        (rust, Some(ActionId::RestartWebLanguageServers)),
+    ] {
+        owner.update(&mut v, |view, cx| view.open_document(path, cx));
+        v.run_until_parked();
+        owner.read_with(&v, |view, _| {
+            assert!(view.action_context().server_restartable)
+        });
+
+        v.simulate_keystrokes("shift-cmd-p");
+        v.simulate_input("Restart Language Server");
+        owner.read_with(&v, |view, _| {
+            let popup = view.popup.as_ref().unwrap();
+            let state = &popup.state;
+            let restart = state
+                .filtered
+                .iter()
+                .map(|row| &state.items[row.index])
+                .find(|item| item.text == "Restart Language Server")
+                .expect("the palette lists Restart Language Server");
+            assert!(!restart.enabled, "restart must be disabled on this tab");
+            let selected = state
+                .selected
+                .map(|row| popup.actions[state.filtered[row].index]);
+            assert_eq!(selected, expected);
+        });
+        v.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            owner.read_with(cx, |view, _| {
+                assert_eq!(view.popup_action, expected);
+                assert_eq!(view.popup.is_some(), expected.is_none());
+            });
+        });
+        v.run_until_parked();
+        v.update(|window, cx| window.simulate_next_frame(cx));
+        v.run_until_parked();
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.language_server_process_id(), Some(pid));
+        });
+        if expected.is_none() {
+            v.simulate_keystrokes("escape");
+            v.run_until_parked();
+        }
+    }
+
+    restart(&owner, &mut v);
+    wait_owner(&owner, &mut v, |view| {
+        view.language_server_process_id()
+            .is_some_and(|new_pid| new_pid != pid)
+            && !view.lsp_restart_running
+    });
+    shutdown(&owner, &mut v);
+}
+
 fn restart(owner: &Entity<Foundation>, v: &mut VisualTestContext) {
     owner.update(v, |view, cx| assert!(view.restart_language_server(cx)));
 }
