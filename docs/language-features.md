@@ -476,9 +476,10 @@ stops Fogbow's own background requests.
 The TypeScript status widget appears while the active tab is a JavaScript or
 TypeScript file (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`), or a
 Vue file with language features available in a trusted folder with
-`frameworks.vue.languageServer` enabled and Power Save off. On other tabs, or
-with no tab open, the left status-bar slot is empty and the TypeScript menu is
-unavailable. The Rust, Python and web status items describe their own servers.
+`frameworks.vue.languageServer` enabled, `@vue/typescript-plugin` loaded,
+and Power Save off. On other tabs, or with no tab open, the left status-bar
+slot is empty and the TypeScript menu is unavailable. The Rust, Python and
+web status items describe their own servers.
 
 On macOS the TypeScript status widget shows the resident memory of the server
 and its wrapper. Fogbow samples their process group every five seconds while

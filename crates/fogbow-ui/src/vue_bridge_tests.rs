@@ -710,6 +710,54 @@ fn a_missing_vue_plugin_shows_the_feature_limitation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn typescript_status_and_palette_restart_require_the_vue_plugin(cx: &mut TestAppContext) {
+    let work = workbench(cx, true, true);
+    fs::remove_file(
+        work.fixture
+            .root
+            .join("node_modules/@vue/typescript-plugin/package.json"),
+    )
+    .unwrap();
+    work.open(APP, cx);
+    work.ready(cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_ready())
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        work.owner
+            .update(cx, |view, cx| view.focus_editor(window, cx));
+    });
+    visual.run_until_parked();
+    let status_visible = visual.debug_bounds("language-server-status").is_some();
+
+    visual.dispatch_action(crate::actions::CommandPalette);
+    visual.simulate_input("Restart Language Server");
+    let restart_enabled = work.owner.read_with(&visual, |view, _| {
+        assert_eq!(view.server_trust(), Some(true));
+        assert!(view.settings.vue_language_server);
+        assert!(!view.web_lsp.vue_bridge.plugin_loaded);
+        assert!(view.action_context().server_restartable);
+        let state = &view.popup.as_ref().unwrap().state;
+        state
+            .filtered
+            .iter()
+            .map(|row| &state.items[row.index])
+            .find(|item| item.text == "Restart Language Server")
+            .expect("the palette lists Restart Language Server")
+            .enabled
+    });
+    assert_eq!(
+        (status_visible, restart_enabled),
+        (false, false),
+        "(TypeScript status visibility, palette restart enabled)"
+    );
+    cx.quit();
+}
+
+#[gpui::test]
 fn the_vue_status_menu_uses_the_plugin_snapshot_from_launch(cx: &mut TestAppContext) {
     let work = workbench(cx, true, true);
     let modules = work.fixture.root.join("node_modules");

@@ -26,9 +26,10 @@ pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
 }
 impl Foundation {
     pub(crate) fn typescript_serves_active_document(&self) -> bool {
-        self.documents
-            .active()
-            .is_some_and(|doc| server_language(doc).is_some() || self.wants_vue_guest(doc))
+        self.documents.active().is_some_and(|doc| {
+            server_language(doc).is_some()
+                || (self.web_lsp.vue_bridge.plugin_loaded && self.wants_vue_guest(doc))
+        })
     }
 
     pub(crate) fn web_action_server_kind(&self, id: DocumentId) -> Option<ServerKind> {
