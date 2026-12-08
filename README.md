@@ -193,7 +193,7 @@ If you have an existing installation under the former name, see [Rename and data
 | Editing | [File saving](docs/file-saving.md) | Disk conflicts, encoding and line endings |
 | Editing | [Find and replace](docs/find-and-replace.md) | Search Everywhere, in-file search, usages and replacement |
 | Editing | [Project search](docs/project-search.md) | Project-wide text search and replacement previews |
-| Editing | [Bookmarks](docs/bookmarks.md) | Named lists, mnemonics and per-branch sets |
+| Editing | [Bookmarks](docs/bookmarks.md) | Line and file bookmarks, mnemonics and descriptions |
 | Editing | [TODO index](docs/todo-index.md) | Comment markers and the TODO tool window |
 | Languages and frameworks | [Language features](docs/language-features.md) | Language servers, navigation, refactoring and Power Save |
 | Languages and frameworks | [Python](docs/language-features.md#python) | Interpreter selection, basedpyright and [Ruff](docs/format-and-lint.md#ruff) |
