@@ -32,6 +32,8 @@ The count includes index walks, language-server startup, reported language-serve
 
 The bot appears after an agent session starts. It changes tint during a turn and shows the agent name and activity in its tooltip. The tooltip reports the number of agents working when several turns run at once. Click the bot to open and focus Agent Chat.
 
+See [Agent Chat](agent-chat.md) for setup, permissions and saved sessions.
+
 ## Visibility and settings
 
 Right-click anywhere on the status bar to show or hide each item. Fogbow saves the choice across restarts. Press ⌘, to open `settings.json` and edit the same settings with the keyboard. The Ports and Background Tasks popovers open from their status items or the overflow menu.

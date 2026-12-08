@@ -141,8 +141,9 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Adjust the workspace** with Squall Dark and Light and per-project view modes. Use Quick Switch to change the theme or open the keymap for editing.
 - **Work in context** with scratch files and Code Vision counts for usages and implementations where supported.
 - **Use the status bar** to prevent idle sleep with Keep Awake, reach Terminals and Run, inspect listening ports and background tasks, and see Agent Chat activity. Choose which items to show and use the overflow menu when space is tight.
+- **Chat with an agent** in a trusted folder. Attach files or a selection, review tool requests and proposed edits, and reopen saved chats.
 
-[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision) · [Status-bar items](docs/status-bar-items.md)
+[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision) · [Status-bar items](docs/status-bar-items.md) · [Agent Chat](docs/agent-chat.md)
 
 ### Power Save
 
@@ -209,6 +210,7 @@ If you have an existing installation under the former name, see [Rename and data
 | Configuration | [npm version hints](docs/npm-version-hints.md) | Dependency metadata, cache and registry consent |
 | Configuration | [Dependency audit](docs/dependency-audit.md) | Explicit package audits, findings and remediation |
 | Workbench | [Status-bar items](docs/status-bar-items.md) | Keep Awake, terminals, ports, background tasks and overflow |
+| Workbench | [Agent Chat](docs/agent-chat.md) | Agent setup, context, permissions and saved sessions |
 | Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |
 | Backend libraries | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
 | Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |

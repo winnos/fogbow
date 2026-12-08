@@ -1304,3 +1304,6 @@ found. Use **Copy** beside a missing agent's installation command.
 Select **Apply** to write the changed controls to `settings.json`. The Claude
 stream-json and ACP integrations were built from their protocol sources and
 tested with offline fixtures. Live CLI verification is pending.
+
+See [Agent Chat](agent-chat.md) for sending prompts, reviewing requests and
+reopening saved sessions.
