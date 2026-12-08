@@ -1,9 +1,12 @@
 # Language features
 
-Fogbow uses a TypeScript language server for JavaScript and TypeScript
-intelligence. Install and trust a server as described in
-[folder trust and the language server](getting-started.md#folder-trust-and-the-language-server).
+Syntax highlighting and language features vary by file type. Some features
+use local syntax. Others require a language server or project tool.
 Editing remains available when language support is off.
+
+Fogbow uses a TypeScript language server for JavaScript and TypeScript
+intelligence. See [folder trust and language tools](getting-started.md#folder-trust-and-the-language-server)
+for installation and folder-trust setup.
 
 ## Commands and keys
 
