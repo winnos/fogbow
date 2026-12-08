@@ -798,6 +798,9 @@ and Keymap in an editor tab. File › Close Project returns to welcome in the
 same window. Older Fogbow versions can trim the shared recent-projects list
 to 10 when they record a project.
 
+Double-click empty title-bar space or the title path to use the macOS
+title-bar action for that window.
+
 Fogbow saves tool window positions, visibility, and sizes for each opened
 folder in `layout/v1/<key>.json` under the application support directory. The
 key identifies the canonical folder so a symlink to the same folder uses the
