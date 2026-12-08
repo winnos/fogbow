@@ -143,8 +143,9 @@ folder.
 PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" target/release/fogbow /path/to/project
 ```
 
-The TypeScript server and its tools run without a sandbox and may execute
-project code. Trust folders whose code you would run yourself.
+The language servers and project tools Fogbow starts in a trusted folder run
+without a sandbox and may execute project code. Trust folders whose code you
+would run yourself.
 
 Folder trust also controls whether Fogbow reads project import aliases,
 `.npmrc` files and File Watcher rules, and whether it launches watcher tools.
@@ -181,9 +182,9 @@ See the setup for [CSS and HTML](language-features.md#css-and-html-language-serv
 ### Restart language servers
 
 Fogbow retries once after most TypeScript server crashes. Use **Restart
-Language Server** from the Command Palette to start a new session and attach
-open documents with their current text, including unsaved edits. For memory
-settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
+Language Server** from the Command Palette to restart the TypeScript server
+and attach open documents with their current text, including unsaved edits.
+For memory settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
 
 Use the [Python interpreter menu](language-features.md#language-server) and
 the [Rust status menu](language-features.md#rust) for their own restart actions.

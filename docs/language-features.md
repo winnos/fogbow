@@ -993,8 +993,8 @@ deferred.
 In a trusted Svelte project, install `svelte-language-server` to get completion,
 hover, diagnostics, and Go to Definition in `.svelte` documents. Diagnose
 errors in the editor or the Problems tool window. Fogbow formats `.svelte`
-documents with Prettier or the Svelte language server. Svelte refactors,
-usages, and debugging are deferred.
+documents when Prettier or the Svelte language server is available. Svelte
+refactors, usages, and debugging are deferred.
 
 ### SvelteKit route labels
 
