@@ -2285,10 +2285,10 @@ scripts/shots.sh status-bar-items status-items status-items-idle status-items-na
 | --- | --- | --- | --- |
 | `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
 | `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
-| `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. | pending-manager |
-| `status-items-idle` | Squall Light | All four status items are muted and display no numerals. | pending-manager |
-| `status-items-narrow` | Squall Dark | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
-| `status-items-narrow` | Squall Light | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
+| `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
+| `status-items-idle` | Squall Light | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
+| `status-items-narrow` | Squall Dark | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
+| `status-items-narrow` | Squall Light | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
 | `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
 | `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
 | `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
@@ -2341,8 +2341,8 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 
 | Scene | Theme | What to check | Result |
 |---|---|---|---|
-| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
-| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
+| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. The left of the status bar is empty. | pending-manager |
+| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. The left of the status bar is empty. | pending-manager |
 | `rust-status-not-installed` | Squall Dark | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
 | `rust-status-not-installed` | Squall Light | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
 | `rust-completion` | Squall Dark | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
