@@ -2,6 +2,12 @@
 
 `fogbow-runany` discovers package scripts, ranks runnable suggestions, and starts a selected target under a trusted project root. The caller supplies the project, any run configurations, and the per-user app-support directory. [Public API](../crates/fogbow-runany/src/lib.rs)
 
+In the desktop app, use **Edit Configurations…** to set up a run, the Run
+selector to choose it, and the **Run** tool window to see its output.
+Configured shell commands use this core for execution. Its suggestions and
+history are APIs for library callers.
+[Desktop run configurations](run-scripts.md#create-and-run-configurations)
+
 ## Input grammar
 
 Call `Catalog::discover` with the project root to find scripts from `package.json` and declared workspace members without starting a process. The catalog uses the detected package manager for each package. Root scripts display as `<manager> run <script>`. A workspace script appends ` (<package>)`, using the root-relative directory when the package has no name. Empty and dash-leading script names are omitted.

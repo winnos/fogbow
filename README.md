@@ -128,7 +128,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Run Python** scripts and modules, debug with debugpy and run tests with pytest.
 - **Run Cargo** targets and tests from the workbench. Native Rust debugging and Cargo test coverage are unavailable.
 
-[Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
+[Run scripts](docs/run-scripts.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
 
 ### Git
 
@@ -204,7 +204,6 @@ If you have an existing installation under the former name, see [Rename and data
 | Languages and frameworks | [Alias resolution](docs/alias-resolution.md) | TypeScript and bundler import aliases |
 | Languages and frameworks | [Formatting and linting](docs/format-and-lint.md) | Project tools, code style and actions on save |
 | Run/debug/test | [Run scripts](docs/run-scripts.md) | npm scripts, run configurations and process controls |
-| Run/debug/test | [Run Anything](docs/run-anything.md) | Commands, suggestions and history |
 | Run/debug/test | [Debugger](docs/debugger.md) | js-debug setup, breakpoints and inspection |
 | Run/debug/test | [Test runner](docs/test-runner.md) | Runner setup, test results and coverage |
 | Run/debug/test | [Python configurations](docs/run-scripts.md#python-configurations) | Script and module runs, [debugpy](docs/debugger.md#python-adapter) and [pytest](docs/test-runner.md#pytest) |
@@ -220,6 +219,7 @@ If you have an existing installation under the former name, see [Rename and data
 | Workbench | [Status-bar items](docs/status-bar-items.md) | Keep Awake, terminals, ports, background tasks and overflow |
 | Workbench | [Agent Chat](docs/agent-chat.md) | Agent setup, context, permissions and saved sessions |
 | Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |
+| Backend libraries | [Run Anything core](docs/run-anything.md) | Runnable suggestions, execution and history APIs |
 | Backend libraries | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
 | Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
 | Backend libraries | [Database tools](docs/database-tools.md) | Drivers, queries and data transfer |
@@ -245,6 +245,8 @@ If you have an existing installation under the former name, see [Rename and data
 Fogbow 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
 CSS Modules, JavaScript language level, database tools, the HTTP client, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
+
+Use the Run selector and Run tool window for desktop command runs. The Run Anything library exposes suggestions and history to API callers.
 
 Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
