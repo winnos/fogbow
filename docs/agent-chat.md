@@ -28,7 +28,9 @@ selection, select the text and use **Ask Agent About Selection** (⌃⌘A),
 then write and send the prompt from Agent Chat.
 
 Clean file attachments send project-relative paths. An unsaved buffer or a
-selection can send its text as part of the prompt.
+selection can send its text as part of the prompt. In rendered replies,
+fenced code blocks tagged with a supported language or file extension get
+syntax highlighting within the view's Markdown size limit.
 
 ## Review tool requests and edits
 

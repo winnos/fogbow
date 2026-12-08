@@ -47,6 +47,8 @@ tooltips show the effective bindings.
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
 supports headings, emphasis, lists, quotes, code and links; code blocks wrap.
+Fenced code blocks tagged with a supported language or file extension get
+syntax highlighting within the view's Markdown size limit.
 Only HTTP and HTTPS links open in the browser. Their tooltip shows the real
 URL; other schemes are inert. Images are not fetched. A tall card scrolls.
 The keyboard card follows the caret line and flips above it near the bottom.
