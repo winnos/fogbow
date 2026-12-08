@@ -101,6 +101,13 @@ Turn on **Show changed only** to list edit locations. Press Enter to jump
 to the selected entry. With the search field empty, press Backspace to
 remove the selected entry from the history.
 
+## Structure tool window
+
+Open **Structure** (⌘7) to keep the outline visible while you edit. Use the
+filter to narrow the tree. **Autoscroll** follows the caret, **Sort A–Z**
+sorts symbols by name, and **Fields** shows or hides fields where available.
+For a quick jump from a popup, use **File Structure…** (⇧⌘O).
+
 ## Completion
 
 Completion works in JavaScript, TypeScript, JSX and TSX. By default,
