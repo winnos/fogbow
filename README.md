@@ -96,6 +96,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Python** supports project interpreter selection, basedpyright navigation and diagnostics, and Ruff linting and formatting.
 - **Rust** gets completion, navigation and diagnostics with rust-analyzer in trusted folders.
 - **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
+- **TOML, YAML and Markdown** support syntax highlighting, folding, Structure, breadcrumbs and language-specific comments.
 - **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
 - **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
 
