@@ -1259,6 +1259,8 @@ debugpy, and pytest. **Copy** copies a missing tool's install command.
 The **Python language server enabled** and **Ruff enabled** switches control
 their respective servers. **Reformat with Ruff on save** is off by default.
 
+See [Python language server setup and restart](language-features.md#language-server).
+
 ## Rust
 
 Changing `rust.analyzer.path` or `rust.analyzer.arguments` restarts rust-analyzer.

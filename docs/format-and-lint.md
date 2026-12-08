@@ -250,11 +250,11 @@ available in Power Save Mode.
 ## Ruff
 
 Ruff reports Python diagnostics in the editor and in Problems alongside the
-Python type checker. In a trusted project Fogbow looks for Ruff in the
-selected Python environment, then on PATH. An untrusted project can use Ruff
-from an absolute PATH directory outside the project. The interpreter menu
-shows Ruff's status and offers a Copy button for the install command when
-Ruff is missing.
+Python type checker. In a trusted project Fogbow uses the
+[Python tool lookup order](language-features.md#language-server). An untrusted
+project can use Ruff from an absolute PATH directory outside the project.
+The interpreter menu shows Ruff's status and offers a Copy button for the
+install command when Ruff is missing.
 
 Use Ruff 0.5.3 or newer. Set `ruff.enabled` to `false` to disable the server.
 Power Save Mode pauses linting as you type and hides Ruff diagnostics until

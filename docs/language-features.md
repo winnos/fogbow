@@ -1015,10 +1015,10 @@ requires folder trust, and Power Save pauses the Poetry probe.
 
 ### Language server
 
-Fogbow looks for `basedpyright-langserver` in the selected interpreter's
-environment and then on PATH. With no interpreter selection it tries
-`.venv/bin` and `venv/bin` before PATH. Choosing a different interpreter
-restarts the server and points it at the new Python executable.
+In a trusted project, Fogbow looks for `basedpyright-langserver` and Ruff
+in the selected interpreter's environment first, then in the project's
+`.venv/bin` and `venv/bin`, and finally on PATH. Choosing a different
+interpreter restarts the server and points it at the new Python executable.
 
 The interpreter status carries the server's state. When basedpyright is
 missing, open the menu and use **Copy** beside the installation command.
@@ -1027,6 +1027,9 @@ The server requires a trusted folder. Use
 Pyright configuration starts in standard type-checking mode. Ruff owns
 unused-import and unused-variable diagnostics when enabled, and project
 type-checker configuration takes precedence.
+
+Choose **Restart Python Language Servers** from the Python interpreter menu
+to restart the basedpyright and Ruff sessions when the command is enabled.
 
 ### Go to Definition
 
