@@ -546,6 +546,30 @@ mod tests {
     }
 
     #[test]
+    fn the_trust_body_is_the_two_approved_language_neutral_paragraphs() {
+        let dialog = Dialog::trust("/project".into());
+        assert_eq!(dialog.title, "Trust this folder?");
+        assert_eq!(
+            dialog.body.split("\n\n").collect::<Vec<_>>(),
+            [
+                "Trusting this folder lets Fogbow run project tools, including language servers, linters, formatters, scripts, and tests. These tools can execute project code. Git can also use the repository’s configuration and run its hooks when you use Git features.",
+                "Only trust folders whose code you would run yourself. Without trust you can keep editing, and some language tools installed outside this folder can still run.",
+            ]
+        );
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .map(|button| (button.choice, button.title, button.primary))
+                .collect::<Vec<_>>(),
+            [
+                (Choice::DontTrust, "Don't Trust", false),
+                (Choice::Trust, "Trust", true),
+            ]
+        );
+    }
+
+    #[test]
     fn the_repository_prompt_is_not_the_folder_trust_dialog() {
         let mut dialog = Dialog::trust_repository("/repo".into());
         assert!(dialog.is_repository_trust());

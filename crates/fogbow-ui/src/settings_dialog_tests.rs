@@ -215,6 +215,35 @@ fn the_restart_button_applies_the_new_limit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_restart_button_works_while_a_non_typescript_tab_is_active(cx: &mut TestAppContext) {
+    with_server(cx, "", |work, _| {
+        let file = work.write("memory.ts", "export const value = 1;\n");
+        work.open(&file);
+        work.until("TypeScript did not start", |work| {
+            work.read(|view, _| view.language_server_ready())
+        });
+        let old = work.read(|view, _| view.language_server_process_id().unwrap());
+        let readme = work.write("README.md", "# Readme\n");
+        work.open(&readme);
+        assert!(work.bounds("language-server-status").is_none());
+        work.update(|view, window, cx| {
+            view.open_settings_dialog(Page::TypeScriptServer, window, cx)
+        });
+        work.settle();
+        work.click("settings-typescript-restart");
+        assert!(work.read(|view, _| view.settings_dialog.is_none()));
+        work.until("TypeScript did not restart from the README tab", |work| {
+            work.read(|view, _| {
+                view.language_server_ready()
+                    && view
+                        .language_server_process_id()
+                        .is_some_and(|pid| pid != old)
+            })
+        });
+    });
+}
+
+#[gpui::test]
 fn the_dialog_does_not_replace_an_open_modal(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);

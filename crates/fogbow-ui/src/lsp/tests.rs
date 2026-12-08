@@ -736,6 +736,86 @@ fn typescript_status_stays_visible_for_an_invalid_utf8_typescript_tab(cx: &mut T
 }
 
 #[gpui::test]
+fn typescript_status_covers_every_typescript_extension_but_not_python(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let first = fixture.root.join("first.ts");
+    std::fs::write(&first, "const n = 1;\n").unwrap();
+    let large = fixture.root.join("large.js");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(20_000_001)
+        .unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(first, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    v.run_until_parked();
+    let mut cases: Vec<(std::path::PathBuf, bool)> =
+        ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py"]
+            .into_iter()
+            .map(|extension| {
+                let path = fixture.root.join(format!("source.{extension}"));
+                std::fs::write(&path, "value\n").unwrap();
+                (path, extension != "py")
+            })
+            .collect();
+    cases.push((large, true));
+    for (path, visible) in cases {
+        owner.update(&mut v, |view, cx| view.open_document(path.clone(), cx));
+        v.run_until_parked();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.documents.active().unwrap().name(), name)
+        });
+        assert_eq!(
+            v.debug_bounds("language-server-status").is_some(),
+            visible,
+            "{}",
+            path.display()
+        );
+    }
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn a_restart_key_binding_does_nothing_off_typescript_tabs(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    v.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-alt-r",
+            crate::actions::RestartLanguageServer,
+            None,
+        )])
+    });
+    let pid = owner.read_with(&v, |view, _| view.language_server_process_id().unwrap());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-alt-r");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(!view.lsp_restart_running);
+        assert_eq!(view.language_server_process_id(), Some(pid));
+    });
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-alt-r");
+    wait_owner(&owner, &mut v, |view| {
+        view.language_server_process_id()
+            .is_some_and(|new_pid| new_pid != pid)
+            && !view.lsp_restart_running
+    });
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
 fn palette_restart_requires_a_typescript_served_tab(cx: &mut TestAppContext) {
     use crate::state::actions::ActionId;
 
