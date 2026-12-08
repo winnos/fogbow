@@ -61,6 +61,9 @@ impl Foundation {
     }
 
     pub(crate) fn sync_language_server(&mut self, cx: &mut Context<Self>) {
+        if !self.typescript_serves_active_document() {
+            self.clear_typescript_widget_overlays(cx);
+        }
         self.validate_symbol_rename(cx);
         self.invalidate_held_preview();
         if self.lsp_shutdown_started {

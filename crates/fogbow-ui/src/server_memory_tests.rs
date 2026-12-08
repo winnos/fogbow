@@ -318,6 +318,68 @@ fn the_widget_menu_stays_closed_off_typescript_tabs(cx: &mut TestAppContext) {
     shutdown(&owner, &mut v);
 }
 
+#[gpui::test]
+fn the_open_widget_menu_closes_when_a_non_typescript_tab_becomes_active(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_some());
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    v.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_none());
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn the_widget_tooltip_disappears_when_a_non_typescript_tab_becomes_active(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.server_memory.override_mb = None;
+        view.tooltips = crate::tooltip::TooltipHost::new(0.);
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    owner.update(&mut v, |view, cx| {
+        let settings = settings::load(
+            &view.settings,
+            Some(r#"{"typescript.tsserver.maxMemory":6144}"#),
+        );
+        view.apply_settings(settings, cx);
+    });
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    let widget = v.debug_bounds("language-server-status").unwrap();
+    v.simulate_mouse_move(widget.center(), None, gpui::Modifiers::default());
+    v.run_until_parked();
+    assert!(v.debug_bounds("tooltip-panel").is_some());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    assert!(v.debug_bounds("tooltip-panel").is_none());
+    shutdown(&owner, &mut v);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext) {
