@@ -64,9 +64,9 @@ use their defaults. For example:
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
-| `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
+| `editor.breadcrumbs.enabled` | `true` | Show the symbol path beside the editor for supported languages |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
-| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript and JavaScript |
+| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript, JavaScript and Rust |
 | `editor.inlayHints.parameterNames` | `true` | Show parameter names beside literal arguments |
 | `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
 | `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
