@@ -160,17 +160,20 @@ mod tests {
             actions_on_save_reformat: true,
             ..Settings::default()
         };
-        for kind in [ServerKind::Vue, ServerKind::Svelte, ServerKind::Rust] {
+        for (path, expected) in [
+            ("a.vue", ServerKind::Vue),
+            ("a.svelte", ServerKind::Svelte),
+            ("a.rs", ServerKind::Rust),
+        ] {
+            let kind =
+                crate::state::web_lsp::primary(std::path::Path::new(path)).map(|(kind, _)| kind);
+            assert_eq!(kind, Some(expected), "{path}");
             assert_eq!(
-                Step::plan(&web_only, Some(kind)),
+                Step::plan(&web_only, kind),
                 [Step::Reformat, Step::Cleanup],
-                "{kind:?}"
+                "{path}"
             );
-            assert_eq!(
-                Step::plan(&general_only, Some(kind)),
-                [Step::Cleanup],
-                "{kind:?}"
-            );
+            assert_eq!(Step::plan(&general_only, kind), [Step::Cleanup], "{path}");
         }
     }
 }
