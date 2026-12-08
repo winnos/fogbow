@@ -106,6 +106,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Jump to files and symbols** with Go to File, Search Everywhere, File Structure and workspace symbol search.
 - **Move through code** with breadcrumbs, the Navigation Bar, Back/Forward and call hierarchy.
 - **Find and replace** in a selection, a file or the project, with regular expressions and a project replacement preview. Inspect references with Find Usages.
+- **Named scopes** filter Find in Files…, Replace in Files…, Find Usages, Project Errors and TODO. Create project scopes in Settings.
 - **Keep your place** with Recent Locations, bookmarks with mnemonics and descriptions, and an index of TODO comments.
 
 [Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
