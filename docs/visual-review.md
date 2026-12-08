@@ -2277,7 +2277,17 @@ File Watchers follow them as the last rows.
 
 | Scene | Dark original | Light original | Expected in both themes |
 | --- | --- | --- | --- |
-| `dialog-trust` | pending-manager | pending-manager | The first paragraph of the language-neutral body explains what project tools and Git can run. The second advises when to trust a folder and explains what can still run without trust. The text fits without scrolling (DLG.6). |
+| `dialog-trust` | [PNG](../target/shots/lnss-trust/dialog-trust-dark.png) · pending-manager | [PNG](../target/shots/lnss-trust/dialog-trust-light.png) · pending-manager | The first paragraph of the language-neutral body explains what project tools and Git can run. The second advises when to trust a folder and explains what can still run without trust. The text fits without scrolling (DLG.6). |
+
+Author self-check of the 2026-12-09 captures from source `c2a2e662`. One unchanged
+`target/release/fogbow` produced every capture in this section, in the status-bar items section and
+in the `rust-highlight` rows below. Its SHA-256 is
+`4cef52b1bff6c5bb230f056faef3a027e73497a3fec8ff006a506200e7cc01da`, and every capture sidecar
+records that hash. The display was GIGABYTE G24F main, 1920×1080 at 60 Hz, scale 1×, so the PNGs
+are 1×. In both themes the body has exactly the two paragraphs with no clipped text and no
+scrolling. The panel is 440 px wide, with its top at y=198. The body has no code-font run; only the
+path line uses the code face. Don't Trust precedes Trust and carries the initial focus ring
+(DLG.7).
 
 ## Status-bar items
 
@@ -2286,6 +2296,17 @@ Run the ten scenes together with the release binary. The capture script renders 
 ```sh
 scripts/shots.sh status-bar-items status-items status-items-idle status-items-narrow status-items-keep-awake-menu status-items-terminals-menu status-items-ports-popover status-items-ports-empty status-items-tasks-popover status-items-context-menu status-items-overflow-menu
 ```
+
+Author self-check of the 2026-12-09 captures from source `c2a2e662` and the release recorded under
+[Folder trust](#folder-trust). The set ran under the label `lnss-status-bar-items` and exited 0.
+Each original is `target/shots/lnss-status-bar-items/<scene>-<dark|light>.png`. Both narrow scenes
+are 472×900 and the others 1440×900, all at 1×. In all 20 captures the left of the status bar
+holds no language-server item. At 472 points the right group fills the strip, so the validation
+notice begins at its left edge. Every other row's checks are visible in both themes.
+`status-items-context-menu` differs from its row text. Both captures show five visibility choices,
+with Agent Chat fifth and checked. The pre-existing row text says four. This row-text mismatch
+predates this change. The scene's readiness check expects the five rows, and the row text is left
+unchanged.
 
 | Scene | Theme | Expected | State |
 | --- | --- | --- | --- |
@@ -2361,6 +2382,11 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `rust-run-gutter` | Squall Light | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
 | `rust-tests-window` | Squall Dark | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
 | `rust-tests-window` | Squall Light | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
+
+The `rust-highlight` [dark](../target/shots/lnss-rust/rust-highlight-dark.png) and
+[light](../target/shots/lnss-rust/rust-highlight-light.png) originals were captured on 2026-12-09 at 1×, using the
+release recorded under [Folder trust](#folder-trust). Author self-check: the left of the status bar
+is empty in both themes, and the other checks in the row are visible.
 
 In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
 the passed icon on `greets_the_given_name`, and the failed icon on
