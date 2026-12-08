@@ -131,6 +131,9 @@ use their defaults. For example:
 | `statusBar.items.agentChat` | `true` | Show Agent Chat in the status bar after a session starts. |
 <!-- /settings -->
 
+See [Status-bar items](status-bar-items.md#visibility-and-settings) for the
+controls, overflow menu and per-item visibility settings.
+
 Turning on `clipboard.history.persist` saves Paste from History entries in
 `~/Library/Application Support/Fogbow/clipboard-history.json`, a per-user file
 readable only by its owner. Turning the setting off deletes the file. Fogbow
