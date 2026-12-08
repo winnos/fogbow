@@ -266,6 +266,14 @@ delete the current branch. [Branch API](../crates/fogbow-git/src/branch.rs)
 
 ## Clone
 
+Choose **Clone Repository** on the welcome screen or **Clone Repository…**
+from the Command Palette (⇧⌘P). Enter a repository URL or local path and a
+destination whose parent directory already exists. Choose a new directory
+or an empty one. Select **Clone** and follow the progress in the dialog. Use
+**Cancel** to stop the clone. When it finishes, choose **Open** to go through the
+[folder trust flow](getting-started.md#folder-trust-and-the-language-server)
+or **Not Now** to stay in the current window.
+
 `clone(url, destination, path_env, progress, cancel)` runs on a background thread before project
 trust is established. Its parent directory must exist and the destination must be absent or empty.
 Git resolves relative source paths from the destination's parent. Clone disables Git's `ext`

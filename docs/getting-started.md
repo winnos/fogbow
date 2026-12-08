@@ -97,6 +97,12 @@ For language-server features in Rust projects, install rust-analyzer with
 `rustup component add rust-analyzer`. See [Rust setup](language-features.md#rust)
 for server discovery and folder trust.
 
+## Clone a project
+
+Choose **Clone Repository** on the welcome screen or **Clone Repository…**
+from the Command Palette (⇧⌘P). After cloning, choose **Open** to go through
+the usual folder trust flow. [Clone steps](git-core.md#clone)
+
 ## Folder trust and the language server
 
 **Don't Trust** is the default choice and Fogbow asks again the next time
