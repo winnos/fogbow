@@ -107,7 +107,10 @@ to clear ESLint diagnostics and stop the worker.
 
 If the folder is untrusted, reopen it and choose **Trust** to enable ESLint.
 After ESLint stops following a second crash, the status bar shows the reason.
-**Restart Language Server** replaces the worker and lints the open files again.
+Switch to a tab that
+[shows the TypeScript status widget](language-features.md#typescript-server-memory)
+and run **Restart Language Server** to replace the worker and lint the open
+files again.
 
 ## Reformat Code
 

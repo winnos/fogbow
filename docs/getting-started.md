@@ -99,9 +99,10 @@ The TypeScript language server needs Node.js on the app's PATH. When a
 trusted project has no local TypeScript language server, the app also looks for
 `typescript-language-server` on PATH. A missing Node.js executable on the
 app's PATH can cause the status bar to report **TypeScript server not found —
-npm i -g typescript-language-server typescript**. Quit Fogbow and launch it
-with `open` from a terminal that has the tools on PATH. Run, Test and Debug
-resolve PATH through your login shell.
+npm i -g typescript-language-server typescript** on tabs that
+[show the TypeScript status widget](language-features.md#typescript-server-memory).
+Quit Fogbow and launch it with `open` from a terminal that has the tools on
+PATH. Run, Test and Debug resolve PATH through your login shell.
 
 For language-server features in Rust projects, install rust-analyzer with
 `rustup component add rust-analyzer`. See [Rust setup](language-features.md#rust)
@@ -181,10 +182,12 @@ See the setup for [CSS and HTML](language-features.md#css-and-html-language-serv
 
 ### Restart language servers
 
-Fogbow retries once after most TypeScript server crashes. Use **Restart
-Language Server** from the Command Palette to restart the TypeScript server
-and attach open documents with their current text, including unsaved edits.
-For memory settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
+Fogbow retries once after most TypeScript server crashes. When the active tab
+[shows the TypeScript status widget](language-features.md#typescript-server-memory),
+use **Restart Language Server** from the Command Palette to restart the TypeScript
+server and attach open documents with their current text, including unsaved
+edits. See [TypeScript server memory](language-features.md#typescript-server-memory)
+for eligible tabs, memory settings, and out-of-memory recovery.
 
 Use the [Python interpreter menu](language-features.md#language-server) and
 the [Rust status menu](language-features.md#rust) for their own restart actions.

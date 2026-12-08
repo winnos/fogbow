@@ -1031,8 +1031,11 @@ check or when you choose **Run Install**.
 
 Set `typescript.tsserver.maxMemory` in `settings.json` to change the TypeScript
 server's Node heap limit. The default is 4096 MB. Use `0` for Auto, which lets Node
-choose its heap limit. Save the file and run **Restart Language Server** from
-the Command Palette to apply the new limit.
+choose its heap limit. Save the file, switch to a tab that
+[shows the TypeScript status widget](language-features.md#typescript-server-memory),
+and run **Restart Language Server** from the Command Palette to apply the new
+limit. You can also use **Restart TypeScript Server** on the TypeScript Server
+settings page.
 
 A positive integer in `FOGBOW_TSSERVER_MAX_MEMORY_MB` when Fogbow starts takes
 precedence over the setting.
