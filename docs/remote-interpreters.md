@@ -81,9 +81,11 @@ app crash or a dropped connection can leave the remote process running.
 Route `Target::Script` to `fogbow_run::run_script_on` and `Target::Command` to
 `fogbow_run::run_command_on`. Script runs use the selected package manager on
 the interpreter. Command runs require `/bin/sh` on the target to evaluate the
-shell line. The public `History::record` records entries without a package
-directory. An `execute_on` integration in `fogbow-runany` and package-aware
-history are follow-ups. [Run integration](../crates/fogbow-run/src/remote.rs) · [Run Anything core](run-anything.md)
+shell line. Local script execution in `fogbow-runany` records the package
+directory when history is enabled. The public `History::record` records
+entries without a package directory. Remote execution through `fogbow-runany`
+and passing package identity to `History::record` remain follow-ups.
+[Run integration](../crates/fogbow-run/src/remote.rs) · [Run Anything core](run-anything.md#history-and-privacy)
 
 ## Follow-ups
 
