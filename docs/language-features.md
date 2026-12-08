@@ -1124,6 +1124,12 @@ server is ready and adds **starting**, **not installed**, **needs trust**,
 or **failed** as appropriate. Open the segment for details. When the
 server is missing, **Copy** copies the rustup command shown in the menu,
 including the project toolchain if rustup identified it.
+Choose **Restart Rust Language Server** from the Rust status menu when the
+session is ready and the command is enabled.
+
+Use **Reformat Code** to format with rust-analyzer, or enable
+`actionsOnSave.reformatWeb` to format Rust files on ⌘S.
+[Formatting and linting](format-and-lint.md#reformat-code)
 
 **Go to Definition** jumps to a Rust symbol's definition. When rust-analyzer
 returns several locations, choose a destination from the list.
