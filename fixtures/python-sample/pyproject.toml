@@ -1,5 +1,5 @@
 [project]
-name = "tempest-python-sample"
+name = "fogbow-python-sample"
 version = "0.1.0"
 requires-python = ">=3.9"
 
@@ -10,6 +10,6 @@ line-length = 88
 testpaths = ["tests"]
 pythonpath = ["src"]
 
-[[tool.tempest.sample.tasks]]
+[[tool.fogbow.sample.tasks]]
 name = "train"
 enabled = true

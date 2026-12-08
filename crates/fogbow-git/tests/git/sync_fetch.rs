@@ -179,7 +179,7 @@ fn cancelling_fetch_reaps_upload_pack_and_stops_fetch_all() {
 fn credential_helper_diagnostics_are_redacted_before_progress_or_errors() {
     let fixture = Fixture::new();
     fixture.script(
-        "git-remote-tempesttest",
+        "git-remote-fogbowtest",
         r#"printf '%s\n' "diagnostic: ...$2" "fatal: could not read Username for '$2': terminal prompts disabled" >&2
 exit 128"#,
     );
@@ -187,7 +187,7 @@ exit 128"#,
         "remote",
         "add",
         "auth",
-        "tempesttest://user:SECRET@host/repo",
+        "fogbowtest://user:SECRET@host/repo",
     ]);
 
     let repo = fixture.open(&fixture.root);
@@ -199,7 +199,7 @@ exit 128"#,
     assert!(progress.iter().any(|event| matches!(
         event,
         Progress::Message { remote, text }
-            if remote == "auth" && text.contains("tempesttest://***@host/repo")
+            if remote == "auth" && text.contains("fogbowtest://***@host/repo")
     )));
     assert!(!format!("{progress:?} {error} {error:?}").contains("SECRET"));
 }

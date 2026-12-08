@@ -294,7 +294,7 @@ mod tests {
         for (input, expected) in [
             ("https://user:pass@h/r", "https://***@h/r"),
             ("ssh://token@h/r", "ssh://***@h/r"),
-            ("tempesttest://user:SECRET@h/r", "tempesttest://***@h/r"),
+            ("fogbowtest://user:SECRET@h/r", "fogbowtest://***@h/r"),
             ("https://u:p@ss@h/r", "https://***@h/r"),
             (
                 "'git+ssh://user@h/r' git@host:path",

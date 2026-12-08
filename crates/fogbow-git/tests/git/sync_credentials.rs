@@ -13,11 +13,11 @@ exit 128"#;
 #[test]
 fn push_pull_and_update_never_expose_url_credentials_or_helper_failures() {
     for url in [
-        "tempesttest://user:SECRET@host/repo",
-        "tempesttest://SECRET-TOKEN@host/repo",
+        "fogbowtest://user:SECRET@host/repo",
+        "fogbowtest://SECRET-TOKEN@host/repo",
     ] {
         let fixture = Fixture::new();
-        fixture.script("git-remote-tempesttest", HELPER);
+        fixture.script("git-remote-fogbowtest", HELPER);
         fixture.commit_file("base", "base", "base");
         fixture.git(&["remote", "add", "auth", url]);
         let asked = fixture.root.join(".git/credential-helper-asked");
@@ -87,12 +87,12 @@ fn push_pull_and_update_never_expose_url_credentials_or_helper_failures() {
 #[test]
 fn regression_transport_redacts_credential_protocol_fields() {
     let fixture = Fixture::new();
-    fixture.script("git-remote-tempesttest", r#"printf '%s' "$$" > .git/transport.pid
+    fixture.script("git-remote-fogbowtest", r#"printf '%s' "$$" > .git/transport.pid
 marker='FIXTURE-MARKER'
 printf 'remote: password=%s\nusername=%s\noauth_refresh_token=%s\npassword_expiry_utc=987654321\n' "$marker" "$marker" "$marker" >&2
 exit 1"#);
     fixture.commit_file("base", "base", "base");
-    fixture.git(&["remote", "add", "auth", "tempesttest://host/repo"]);
+    fixture.git(&["remote", "add", "auth", "fogbowtest://host/repo"]);
     let mut progress = Vec::new();
     let transport = SleepingHook::watch_pid(fixture.root.join(".git/transport.pid"));
     let error = fixture

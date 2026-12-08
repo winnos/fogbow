@@ -1,2 +1,2 @@
 import { greet } from "./a";
-export const greeting = greet("Tempest");
+export const greeting = greet("Fogbow");

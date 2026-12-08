@@ -10,7 +10,7 @@
 import { ref } from 'vue'
 import HelloCard from './components/HelloCard.vue'
 
-const title: string = 'Tempest framework samples'
+const title: string = 'Fogbow framework samples'
 const name = 'Vue'
 const count = ref<number>(0)
 </script>

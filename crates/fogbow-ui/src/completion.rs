@@ -162,7 +162,7 @@ impl Foundation {
                 heads.push(at + "= for".len());
             }
             "completion-tsx" => {
-                source = source.replacen("title=\"Tempest\"", "tit", 1);
+                source = source.replacen("title=\"Fogbow\"", "tit", 1);
                 let Some(at) = source.find("<Card tit") else {
                     return false;
                 };
@@ -170,7 +170,7 @@ impl Foundation {
             }
             "snippet-session" => {
                 source.push_str(
-                    "\nconst value = \"Tempest\";\nconst options = { uppercase: true };\n",
+                    "\nconst value = \"Fogbow\";\nconst options = { uppercase: true };\n",
                 );
                 for _ in 0..2 {
                     source.push_str("\nfor");

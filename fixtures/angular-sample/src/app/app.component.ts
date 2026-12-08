@@ -10,5 +10,5 @@ import { HeroComponent } from './hero.component'
   `,
 })
 export class AppComponent {
-  title = 'Tempest Angular sample'
+  title = 'Fogbow Angular sample'
 }

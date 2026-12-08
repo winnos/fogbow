@@ -1555,7 +1555,7 @@ mod tests {
         let names = ["jest-sample", "cypress-sample", "karma-sample"];
         // A long fixed path makes the parent paths truncate on every machine.
         let fixtures = std::path::PathBuf::from(
-            "/Users/test/projects/workspaces/tempest-checkout/samples/fixtures",
+            "/Users/test/projects/workspaces/fogbow-checkout/samples/fixtures",
         );
         let config = tempfile::tempdir().unwrap();
 

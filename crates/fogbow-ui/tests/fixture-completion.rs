@@ -405,7 +405,7 @@ fn tsx_attribute_and_tag_completion_answer_in_a_tsx_file() {
                 .iter()
                 .all(|diagnostic| diagnostic.severity != Some(1))
         );
-        let attribute = VIEW.replace("title=\"Tempest\" count={1}", "tit");
+        let attribute = VIEW.replace("title=\"Fogbow\" count={1}", "tit");
         let byte = attribute.find("<Card tit").unwrap() + "<Card tit".len();
         fixture.change(&attribute).await;
         let title = named(&fixture.request(byte, Trigger::Invoked).await, "title");
@@ -627,7 +627,7 @@ async fn accept_tsx_completion(
 }
 
 fn tsx_attribute_source() -> (String, usize) {
-    let source = VIEW.replace("title=\"Tempest\"", "tit");
+    let source = VIEW.replace("title=\"Fogbow\"", "tit");
     let byte = source.find("<Card tit").unwrap() + "<Card tit".len();
     (source, byte)
 }
@@ -745,7 +745,7 @@ fn tsx_attribute_completion_accepts_and_its_snippet_steps(cx: &mut gpui::TestApp
             })
         })
     };
-    let expected = VIEW.replace("title=\"Tempest\"", "title=\"\"");
+    let expected = VIEW.replace("title=\"Fogbow\"", "title=\"\"");
     let first = expected.find("title=\"").unwrap() + "title=\"".len();
     visual.simulate_keystrokes("enter");
     assert_eq!(state(&mut visual), (expected.clone(), first..first));

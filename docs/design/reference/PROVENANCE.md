@@ -3,7 +3,8 @@
 Fogbow was formerly named Tempest.
 
 The 111 PNG files in this directory are the approved M1 and M2 design mockups
-for Tempest. They are not screenshots of the application.
+for Fogbow, made while it was formerly named Tempest, hence their `tempest-m*` file names.
+They are not screenshots of the application.
 [The visual review](../../visual-review.md) compares application captures
 against them.
 
@@ -18,5 +19,5 @@ this repository. The same archive holds the `design/pr4`, `design/pr5` and
 [the bundled asset manifest](../../../crates/fogbow-ui/assets/README.md).
 
 The mockups are original project work, licensed MIT OR Apache-2.0 like the rest
-of Tempest. The font and icons visible in them are covered by
+of Fogbow. The font and icons visible in them are covered by
 [the third-party notices](../../../THIRD-PARTY-NOTICES.md).

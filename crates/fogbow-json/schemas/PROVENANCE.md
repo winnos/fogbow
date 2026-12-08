@@ -32,7 +32,7 @@ The last two hashes cover the respective upstream byte sequences in the combined
 
 The Babel schema is an unmodified copy of the [pinned upstream file](https://raw.githubusercontent.com/SchemaStore/schemastore/d4e0bf0bc80630e48840338fa808edab91ae7537/src/schemas/json/babelrc.json).
 
-The three VS Code schemas are original Tempest schemas. Their fields follow
+The three VS Code schemas are original Fogbow schemas. Their fields follow
 the published format references for [debug configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration),
 [tasks](https://code.visualstudio.com/docs/reference/tasks-appendix) and
 [extension recommendations](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_workspace-recommended-extensions).

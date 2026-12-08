@@ -1,5 +1,5 @@
 {
-  "name": "tempest-web-sample",
+  "name": "fogbow-web-sample",
   "private": true,
   "devDependencies": {
     "postcss-scss": "4.0.9",
