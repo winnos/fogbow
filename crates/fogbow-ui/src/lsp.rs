@@ -25,6 +25,12 @@ pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
     Some(language.lsp_language_id)
 }
 impl Foundation {
+    pub(crate) fn typescript_serves_active_document(&self) -> bool {
+        self.documents
+            .active()
+            .is_some_and(|doc| server_language(doc).is_some() || self.wants_vue_guest(doc))
+    }
+
     pub(crate) fn web_action_server_kind(&self, id: DocumentId) -> Option<ServerKind> {
         let (kind, _) = crate::state::web_lsp::primary(&self.documents.get(id)?.path)?;
         matches!(kind, ServerKind::Rust).then_some(kind)
@@ -330,7 +336,7 @@ impl Foundation {
         self.lsp_status.connection.as_ref().map(|c| c.process_id)
     }
     pub(crate) fn server_status(&self, a: &crate::theme_adapter::ThemeAdapter) -> AnyElement {
-        if self.is_projectless_workbench() {
+        if self.is_projectless_workbench() || !self.typescript_serves_active_document() {
             return div().into_any_element();
         }
         if let Some(notice) = self.out_of_memory_status(a) {

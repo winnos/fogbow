@@ -354,6 +354,25 @@ fn a_vue_file_alone_starts_the_typescript_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn typescript_status_for_vue_requires_a_trusted_folder(cx: &mut TestAppContext) {
+    for trusted in [true, false] {
+        let work = workbench(cx, trusted, true);
+        let id = work.open(APP, cx);
+        if trusted {
+            ready(&work, id, cx);
+        }
+        let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+        visual.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("language-server-status").is_some(),
+            trusted,
+            "Vue status visibility with trusted={trusted}",
+        );
+    }
+    cx.quit();
+}
+
+#[gpui::test]
 fn a_vue_document_is_a_typescript_guest_with_language_id_vue(cx: &mut TestAppContext) {
     let work = workbench(cx, true, true);
     let id = work.open(APP, cx);

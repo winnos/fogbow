@@ -656,6 +656,85 @@ fn restart_ready(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, Visua
     });
     (fixture, owner, v)
 }
+#[gpui::test]
+fn typescript_status_follows_the_active_document(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    let readme = fixture.root.join("README.md");
+    let rust = fixture.root.join("lib.rs");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    std::fs::write(&rust, "fn example() {}\n").unwrap();
+
+    owner.update(&mut v, |view, cx| {
+        #[cfg(target_os = "macos")]
+        view.seed_server_memory(Some(crate::state::server_memory::Readout {
+            text: "410 MB".into(),
+            tooltip: "TypeScript server memory".into(),
+            warning: false,
+        }));
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_some());
+    #[cfg(target_os = "macos")]
+    assert!(v.debug_bounds("status-typescript-memory").is_some());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "README is active"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(v.debug_bounds("status-typescript-memory").is_none());
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_some());
+
+    owner.update(&mut v, |view, cx| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.run_environment = Some(fixture.environment.path.clone());
+        view.open_document(rust, cx);
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "Rust is active"
+    );
+
+    owner.update(&mut v, |view, cx| {
+        for id in view.open_document_ids() {
+            view.close_document(id, cx);
+        }
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.documents.tabs.is_empty()));
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "no tab is active"
+    );
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn typescript_status_stays_visible_for_an_invalid_utf8_typescript_tab(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let invalid = fixture.root.join("invalid.ts");
+    std::fs::write(&invalid, [255]).unwrap();
+    owner.update(&mut v, |view, cx| view.open_document(invalid, cx));
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let active = view.documents.active().unwrap();
+        assert_eq!(active.name(), "invalid.ts");
+        assert!(active.server_snapshot().is_none());
+    });
+    assert!(v.debug_bounds("language-server-status").is_some());
+    shutdown(&owner, &mut v);
+}
+
 fn restart(owner: &Entity<Foundation>, v: &mut VisualTestContext) {
     owner.update(v, |view, cx| assert!(view.restart_language_server(cx)));
 }

@@ -284,6 +284,8 @@ fn a_close_prompt_closes_the_settings_dialog_first(cx: &mut TestAppContext) {
 fn the_memory_notice_links_to_the_typescript_page(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
+    let path = work.write("memory.ts", "export const value = 1;\n");
+    work.open(&path);
     work.update(|view, _, cx| {
         view.seed_server_out_of_memory(4096, 8192);
         cx.notify();
