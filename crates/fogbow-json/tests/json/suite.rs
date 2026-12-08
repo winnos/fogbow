@@ -79,7 +79,7 @@ fn run(draft: Draft) {
                 }
             }
             let schema = schema_text(&text, member(case, "schema"), draft);
-            let id = match set.add("https://tempest.test/schema", &schema) {
+            let id = match set.add("https://fogbow.test/schema", &schema) {
                 Ok(id) => id,
                 Err(error) => {
                     failures.push(format!("{file}: {case_name}: {error}"));

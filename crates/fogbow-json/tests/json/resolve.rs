@@ -6,7 +6,7 @@ use std::{
 
 use fogbow_json::{Mapping, Mappings, Mode, Resolver, SchemaSource, Severity, parse, validate};
 
-const CUSTOM: &str = "https://tempest.test/schema.json";
+const CUSTOM: &str = "https://fogbow.test/schema.json";
 const PACKAGE: &str = "https://json.schemastore.org/package.json";
 const CONFIG: &str = "https://json.schemastore.org/tsconfig";
 const BABEL: &str = "https://json.schemastore.org/babelrc.json";
