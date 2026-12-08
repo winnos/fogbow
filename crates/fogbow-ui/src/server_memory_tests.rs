@@ -284,6 +284,40 @@ fn the_widget_menu_offers_restart(cx: &mut TestAppContext) {
     shutdown(&owner, &mut v);
 }
 
+#[gpui::test]
+fn the_widget_menu_stays_closed_off_typescript_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(v.debug_bounds("language-server-status").is_some());
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.menu.is_none()));
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_some());
+    shutdown(&owner, &mut v);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext) {

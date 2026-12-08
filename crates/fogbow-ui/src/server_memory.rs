@@ -167,7 +167,11 @@ impl Foundation {
     pub(crate) fn toggle_typescript_server_menu(&mut self, cx: &mut Context<Self>) {
         let context = self.action_context();
         let anchor = self.server_memory.bounds.get();
-        if anchor.width <= 0. || context.dialog_open || !context.has_project {
+        if anchor.width <= 0.
+            || context.dialog_open
+            || !context.has_project
+            || !self.typescript_serves_active_document()
+        {
             return;
         }
         if self.menu.is_some() && self.server_memory.menu_generation == Some(self.menu_generation) {
