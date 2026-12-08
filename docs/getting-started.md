@@ -94,7 +94,8 @@ with `open` from a terminal that has the tools on PATH. Run, Test and Debug
 resolve PATH through your login shell.
 
 For language-server features in Rust projects, install rust-analyzer with
-`rustup component add rust-analyzer`.
+`rustup component add rust-analyzer`. See [Rust setup](language-features.md#rust)
+for server discovery and folder trust.
 
 ## Folder trust and the language server
 
@@ -147,6 +148,9 @@ For other languages, see the setup for [CSS and HTML](language-features.md#css-a
 - For Python, [select a project interpreter and set up basedpyright](language-features.md#python).
   See [Ruff](format-and-lint.md#ruff), [script and module runs](run-scripts.md#python-configurations),
   [debugpy](debugger.md#python-adapter) and [pytest](test-runner.md#pytest).
+- For Rust, open a trusted Cargo project for rust-analyzer editing. See
+  [Rust setup](language-features.md#rust), [Cargo targets](run-scripts.md#cargo)
+  and [Cargo tests](test-runner.md#cargo).
 
 ### Restart the server
 
@@ -154,6 +158,9 @@ Fogbow retries once after most server crashes. Use **Restart Language
 Server** from the Command Palette to start a new session and attach open
 documents with their current text, including unsaved edits. For memory
 settings and out-of-memory recovery, see [TypeScript server memory](language-features.md#typescript-server-memory).
+
+Use the [Python interpreter menu](language-features.md#language-server) and
+the [Rust status menu](language-features.md#rust) for their own restart actions.
 
 The default TypeScript server heap limit is 4096 MB. A positive integer in
 `FOGBOW_TSSERVER_MAX_MEMORY_MB` at launch overrides the configured heap

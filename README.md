@@ -94,6 +94,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 
 - **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
 - **Python** supports project interpreter selection, basedpyright navigation and diagnostics, and Ruff linting and formatting.
+- **Rust** gets completion, navigation and diagnostics with rust-analyzer in trusted folders.
 - **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
 - **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
 - **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
@@ -125,6 +126,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 - **Run tests** from the gutter in recognized test files, then browse results and output and rerun tests in the Tests window. Debugging works with Jest, Vitest, Mocha and Playwright; Karma and Cypress runs have no debugger support.
 - **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
 - **Run Python** scripts and modules, debug with debugpy and run tests with pytest.
+- **Run Cargo** targets and tests from the workbench. Native Rust debugging and Cargo test coverage are unavailable.
 
 [Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
 
@@ -195,6 +197,7 @@ If you have an existing installation under the former name, see [Rename and data
 | Editing | [TODO index](docs/todo-index.md) | Comment markers and the TODO tool window |
 | Languages and frameworks | [Language features](docs/language-features.md) | Language servers, navigation, refactoring and Power Save |
 | Languages and frameworks | [Python](docs/language-features.md#python) | Interpreter selection, basedpyright and [Ruff](docs/format-and-lint.md#ruff) |
+| Languages and frameworks | [Rust](docs/language-features.md#rust) | rust-analyzer setup and editing in Cargo projects |
 | Languages and frameworks | [JSON](docs/json.md) | Dialects, schema resolution and diagnostics |
 | Languages and frameworks | [Emmet](docs/emmet.md) | Abbreviation expansion in HTML, JSX and CSS |
 | Languages and frameworks | [Framework mapping](docs/framework-mapping.md) | Framework detection and per-folder rules |
@@ -205,6 +208,7 @@ If you have an existing installation under the former name, see [Rename and data
 | Run/debug/test | [Debugger](docs/debugger.md) | js-debug setup, breakpoints and inspection |
 | Run/debug/test | [Test runner](docs/test-runner.md) | Runner setup, test results and coverage |
 | Run/debug/test | [Python configurations](docs/run-scripts.md#python-configurations) | Script and module runs, [debugpy](docs/debugger.md#python-adapter) and [pytest](docs/test-runner.md#pytest) |
+| Run/debug/test | [Cargo targets](docs/run-scripts.md#cargo) | Run configurations, gutter actions and [Cargo tests](docs/test-runner.md#cargo) |
 | Git and history | [Git](docs/git-core.md) | Diffs, commits, branch operations and history |
 | Git and history | [Local History](docs/local-history.md) | Revision retention, comparison and recovery |
 | Configuration | [Getting started](docs/getting-started.md) | Source builds, bundling and language-server setup |
