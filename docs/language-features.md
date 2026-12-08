@@ -280,12 +280,12 @@ remote error; an empty successful list says `No matching symbols` or
 open a dialog. A jump applies only while its original document, caret and
 server are still current.
 
-The server retries automatically once after most crashes. Run **Restart Language
-Server** from the Command Palette to start a fresh TypeScript session and
-reattach open documents with their current, unsaved text. Restart is available
-when the active tab [shows the TypeScript status widget](#typescript-server-memory),
-folder trust is decided, and a session exists, including a missing or stopped
-server. The command is disabled during an earlier shutdown or after quitting starts.
+The TypeScript server retries automatically once after most crashes. When the
+active tab [shows the TypeScript status widget](#typescript-server-memory), run
+**Restart Language Server** from the Command Palette to start a fresh TypeScript
+session and reattach open documents with their current, unsaved text. The command
+also requires a folder trust decision and a session, including a missing or
+stopped server. It is disabled during an earlier shutdown or after quitting starts.
 
 ## Limits
 
@@ -477,8 +477,8 @@ The TypeScript status widget appears while the active tab is a JavaScript or
 TypeScript file (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`), or a
 Vue file with language features available in a trusted folder with
 `frameworks.vue.languageServer` enabled and Power Save off. On other tabs, or
-with no tab open, the left status-bar slot is empty. The Rust, Python and web
-status items describe their own servers.
+with no tab open, the left status-bar slot is empty and the TypeScript menu is
+unavailable. The Rust, Python and web status items describe their own servers.
 
 On macOS the TypeScript status widget shows the resident memory of the server
 and its wrapper. Fogbow samples their process group every five seconds while

@@ -537,7 +537,7 @@ ready without treating synthetic tests as physical-input results.
 | Move the caret through usages; highlights do not flicker and reappear after ⌘/ on a line. | pending-user |
 | Scrollbar problem marks stay visible while the thumb appears and disappears. | pending-user |
 | Hover both widget buttons: `Previous Problem (⇧F8)` and `Next Problem (F8)` tooltips appear (PW-3). | pending-user |
-| Restart Language Server brings diagnostics back. | pending-user |
+| Run **Restart Language Server** with a [TypeScript-served tab](language-features.md#typescript-server-memory) active and verify diagnostics return. | pending-user |
 | Quit during a restart; `pgrep -f tsserver` prints nothing. | pending-user |
 | Review all nine scenes in both themes against the approved mocks and every bar clause; record Approve or Fix. | pending-user |
 | Capture untouched originals on a 2× display and record the actual native scale and dimensions. | pending-user |

@@ -145,8 +145,11 @@ PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" target/release/fogbow /pa
 ```
 
 The language servers and project tools Fogbow starts in a trusted folder run
-without a sandbox and may execute project code. Trust folders whose code you
-would run yourself.
+without a sandbox and may execute project code. These tools include linters,
+formatters, scripts and tests. When you use Git features, Git can use the
+repository's configuration and run its hooks. Trust folders whose code you
+would run yourself. Without trust, you can keep editing and some language tools
+installed outside the folder can still run.
 
 Folder trust also controls whether Fogbow reads project import aliases,
 `.npmrc` files and File Watcher rules, and whether it launches watcher tools.
