@@ -144,6 +144,10 @@ For other languages, see the setup for [CSS and HTML](language-features.md#css-a
 [Tailwind CSS](language-features.md#tailwind-css) and
 [Vue, Angular and Svelte](language-features.md#framework-language-servers).
 
+- For Python, [select a project interpreter and set up basedpyright](language-features.md#python).
+  See [Ruff](format-and-lint.md#ruff), [script and module runs](run-scripts.md#python-configurations),
+  [debugpy](debugger.md#python-adapter) and [pytest](test-runner.md#pytest).
+
 ### Restart the server
 
 Fogbow retries once after most server crashes. Use **Restart Language
