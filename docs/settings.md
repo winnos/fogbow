@@ -1061,11 +1061,11 @@ when it differs from the registry default and **default** when it matches.
 ## Settings dialog
 
 Open **TypeScript Server Settings…** from the Command Palette or the TypeScript
-status menu. The dialog lists **Editor → Code Style** and
-**Languages → TypeScript Server**. The TypeScript page shows the server's memory
-usage when available and the running heap limit. If you save a different limit
-in `settings.json`, the page prompts you to restart. **Restart TypeScript
-Server** closes the dialog and applies the saved limit.
+status menu to go straight to **Languages → TypeScript Server**. Use the
+sidebar to open the other settings pages described below. The TypeScript page
+shows the server's memory usage when available and the running heap limit. If
+you save a different limit in `settings.json`, the page prompts you to restart.
+**Restart TypeScript Server** closes the dialog and applies the saved limit.
 
 Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
 or press ⌘, to open the editable settings file.
