@@ -397,10 +397,10 @@ mod tests {
         ] {
             assert!(work.bounds(name).is_none());
         }
-        finish(&mut work, Narrow, 640., OVERFLOW);
+        finish(&mut work, Narrow, 472., OVERFLOW);
         assert!(work.bounds("caret-position").is_some());
         assert!(work.bounds("status-line-ending").is_some());
-        finish(&mut work, OverflowMenu, 640., "menu-row-0-0");
+        finish(&mut work, OverflowMenu, 472., "menu-row-0-0");
         finish(&mut work, KeepAwakeMenu, 1440., "menu-row-0-2");
         finish(
             &mut work,

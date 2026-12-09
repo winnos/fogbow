@@ -28,6 +28,7 @@ fn ready() -> ActionContext {
         can_workspace_symbols: true,
         has_problems: true,
         server_restartable: true,
+        typescript_serves_active_document: true,
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
@@ -56,12 +57,13 @@ fn language_fields_default_to_false_and_survive_the_line_input_override() {
             c.can_workspace_symbols,
             c.has_problems,
             c.server_restartable,
+            c.typescript_serves_active_document,
         ]
     };
-    assert_eq!(flags(ActionContext::default()), [false; 8]);
+    assert_eq!(flags(ActionContext::default()), [false; 9]);
     let mut context = ready();
     super::super::find::line_action_context(&mut context, Some(&Default::default()));
-    assert_eq!(flags(context), [true; 8]);
+    assert_eq!(flags(context), [true; 9]);
 }
 
 #[test]
@@ -72,6 +74,9 @@ fn restart_is_built_palette_only_and_uses_its_availability_field() {
     let mut context = ready();
     assert!(spec.enabled(&context, true));
     context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
+    context.server_restartable = true;
+    context.typescript_serves_active_document = false;
     assert!(!spec.enabled(&context, true));
     for context in [
         ActionContext {
@@ -2469,6 +2474,8 @@ fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
     let mut context = ready();
     assert!(!spec.enabled(&context, true));
     context.server_out_of_memory = true;
+    assert!(spec.enabled(&context, true));
+    context.typescript_serves_active_document = false;
     assert!(spec.enabled(&context, true));
     context.dialog_open = true;
     assert!(!spec.enabled(&context, true));

@@ -109,6 +109,7 @@ pub struct ActionContext {
     pub can_workspace_symbols: bool,
     pub has_problems: bool,
     pub server_restartable: bool,
+    pub typescript_serves_active_document: bool,
     pub dirty_count: usize,
     pub tab_count: usize,
     pub project_visible: bool,
@@ -431,7 +432,7 @@ fn hover_command(c: &ActionContext) -> bool {
         && !c.large_file
 }
 fn restart_server(c: &ActionContext) -> bool {
-    c.server_restartable
+    c.server_restartable && c.typescript_serves_active_document
 }
 fn problems(c: &ActionContext) -> bool {
     active(c) && c.has_problems

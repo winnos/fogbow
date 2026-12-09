@@ -288,6 +288,9 @@ closed with Escape or a selection.
 A binding for `OpenRecent` opens the toolbar project menu with Open Recent
 expanded when recent projects are available.
 
+The `RestartLanguageServer` command applies when the active tab
+[shows the TypeScript status widget](language-features.md#typescript-server-memory).
+
 <!-- actions -->
 
 | Identifier | Title | Default key | Availability |
@@ -1031,8 +1034,11 @@ check or when you choose **Run Install**.
 
 Set `typescript.tsserver.maxMemory` in `settings.json` to change the TypeScript
 server's Node heap limit. The default is 4096 MB. Use `0` for Auto, which lets Node
-choose its heap limit. Save the file and run **Restart Language Server** from
-the Command Palette to apply the new limit.
+choose its heap limit. Save the file, switch to a tab that
+[shows the TypeScript status widget](language-features.md#typescript-server-memory),
+and run **Restart Language Server** from the Command Palette to apply the new
+limit. You can also use **Restart TypeScript Server** on the TypeScript Server
+settings page.
 
 A positive integer in `FOGBOW_TSSERVER_MAX_MEMORY_MB` when Fogbow starts takes
 precedence over the setting.
@@ -1069,7 +1075,9 @@ status menu to go straight to **Languages → TypeScript Server**. Use the
 sidebar to open the other settings pages described below. The TypeScript page
 shows the server's memory usage when available and the running heap limit. If
 you save a different limit in `settings.json`, the page prompts you to restart.
-**Restart TypeScript Server** closes the dialog and applies the saved limit.
+From any tab, **Restart TypeScript Server** closes the dialog and applies the
+saved limit. If no TypeScript-served tab is open, it stops the old session
+and starts a new one when you next open a file it can serve.
 
 Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
 or press ⌘, to open the editable settings file.

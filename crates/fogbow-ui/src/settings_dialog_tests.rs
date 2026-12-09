@@ -215,6 +215,35 @@ fn the_restart_button_applies_the_new_limit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_restart_button_works_while_a_non_typescript_tab_is_active(cx: &mut TestAppContext) {
+    with_server(cx, "", |work, _| {
+        let file = work.write("memory.ts", "export const value = 1;\n");
+        work.open(&file);
+        work.until("TypeScript did not start", |work| {
+            work.read(|view, _| view.language_server_ready())
+        });
+        let old = work.read(|view, _| view.language_server_process_id().unwrap());
+        let readme = work.write("README.md", "# Readme\n");
+        work.open(&readme);
+        assert!(work.bounds("language-server-status").is_none());
+        work.update(|view, window, cx| {
+            view.open_settings_dialog(Page::TypeScriptServer, window, cx)
+        });
+        work.settle();
+        work.click("settings-typescript-restart");
+        assert!(work.read(|view, _| view.settings_dialog.is_none()));
+        work.until("TypeScript did not restart from the README tab", |work| {
+            work.read(|view, _| {
+                view.language_server_ready()
+                    && view
+                        .language_server_process_id()
+                        .is_some_and(|pid| pid != old)
+            })
+        });
+    });
+}
+
+#[gpui::test]
 fn the_dialog_does_not_replace_an_open_modal(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
@@ -284,6 +313,8 @@ fn a_close_prompt_closes_the_settings_dialog_first(cx: &mut TestAppContext) {
 fn the_memory_notice_links_to_the_typescript_page(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
+    let path = work.write("memory.ts", "export const value = 1;\n");
+    work.open(&path);
     work.update(|view, _, cx| {
         view.seed_server_out_of_memory(4096, 8192);
         cx.notify();

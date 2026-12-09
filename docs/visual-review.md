@@ -537,7 +537,7 @@ ready without treating synthetic tests as physical-input results.
 | Move the caret through usages; highlights do not flicker and reappear after ⌘/ on a line. | pending-user |
 | Scrollbar problem marks stay visible while the thumb appears and disappears. | pending-user |
 | Hover both widget buttons: `Previous Problem (⇧F8)` and `Next Problem (F8)` tooltips appear (PW-3). | pending-user |
-| Restart Language Server brings diagnostics back. | pending-user |
+| Run **Restart Language Server** with a [TypeScript-served tab](language-features.md#typescript-server-memory) active and verify diagnostics return. | pending-user |
 | Quit during a restart; `pgrep -f tsserver` prints nothing. | pending-user |
 | Review all nine scenes in both themes against the approved mocks and every bar clause; record Approve or Fix. | pending-user |
 | Capture untouched originals on a 2× display and record the actual native scale and dimensions. | pending-user |
@@ -2273,6 +2273,22 @@ File Watchers follow them as the last rows.
 | `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 | `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 
+## Folder trust
+
+| Scene | Dark original | Light original | Expected in both themes |
+| --- | --- | --- | --- |
+| `dialog-trust` | [PNG](../target/shots/lnss-trust/dialog-trust-dark.png) · pending-manager | [PNG](../target/shots/lnss-trust/dialog-trust-light.png) · pending-manager | The first paragraph of the language-neutral body explains what project tools and Git can run. The second advises when to trust a folder and explains what can still run without trust. The text fits without scrolling (DLG.6). |
+
+Author self-check of the 2026-12-09 captures from source `c2a2e662`. One unchanged
+`target/release/fogbow` produced every capture in this section, in the status-bar items section and
+in the `rust-highlight` rows below. Its SHA-256 is
+`4cef52b1bff6c5bb230f056faef3a027e73497a3fec8ff006a506200e7cc01da`, and every capture sidecar
+records that hash. The display was GIGABYTE G24F main, 1920×1080 at 60 Hz, scale 1×, so the PNGs
+are 1×. In both themes the body has exactly the two paragraphs with no clipped text and no
+scrolling. The panel is 440 px wide, with its top at y=198. The body has no code-font run; only the
+path line uses the code face. Don't Trust precedes Trust and carries the initial focus ring
+(DLG.7).
+
 ## Status-bar items
 
 Run the ten scenes together with the release binary. The capture script renders each scene in Squall Dark and Squall Light.
@@ -2281,28 +2297,39 @@ Run the ten scenes together with the release binary. The capture script renders 
 scripts/shots.sh status-bar-items status-items status-items-idle status-items-narrow status-items-keep-awake-menu status-items-terminals-menu status-items-ports-popover status-items-ports-empty status-items-tasks-popover status-items-context-menu status-items-overflow-menu
 ```
 
+Author self-check of the 2026-12-09 captures from source `c2a2e662` and the release recorded under
+[Folder trust](#folder-trust). The set ran under the label `lnss-status-bar-items` and exited 0.
+Each original is `target/shots/lnss-status-bar-items/<scene>-<dark|light>.png`. Both narrow scenes
+are 472×900 and the others 1440×900, all at 1×. In all 20 captures the left of the status bar
+holds no language-server item. At 472 points the right group fills the strip, so the validation
+notice begins at its left edge. Every other row's checks are visible in both themes.
+`status-items-context-menu` differs from its row text. Both captures show five visibility choices,
+with Agent Chat fifth and checked. The pre-existing row text says four. This row-text mismatch
+predates this change. The scene's readiness check expects the five rows, and the row text is left
+unchanged.
+
 | Scene | Theme | Expected | State |
 | --- | --- | --- | --- |
-| `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
-| `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
-| `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. | pending-manager |
-| `status-items-idle` | Squall Light | All four status items are muted and display no numerals. | pending-manager |
-| `status-items-narrow` | Squall Dark | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
-| `status-items-narrow` | Squall Light | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
-| `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
-| `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
-| `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
-| `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
-| `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
-| `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
-| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
-| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. | pending-manager |
-| `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
-| `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
-| `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
-| `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
-| `status-items-overflow-menu` | Squall Dark | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
-| `status-items-overflow-menu` | Squall Light | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
+| `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. The left of the status bar is empty. | pending-manager |
+| `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. The left of the status bar is empty. | pending-manager |
+| `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
+| `status-items-idle` | Squall Light | All four status items are muted and display no numerals. The left of the status bar is empty. | pending-manager |
+| `status-items-narrow` | Squall Dark | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
+| `status-items-narrow` | Squall Light | At 472×900 points, the ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. The left of the status bar is empty. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. The left of the status bar is empty. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. The left of the status bar is empty. | pending-manager |
+| `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. The left of the status bar is empty. | pending-manager |
+| `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. The left of the status bar is empty. | pending-manager |
+| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Fogbow started”. The left of the status bar is empty. | pending-manager |
+| `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. The left of the status bar is empty. | pending-manager |
+| `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. The left of the status bar is empty. | pending-manager |
+| `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. The left of the status bar is empty. | pending-manager |
+| `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. The left of the status bar is empty. | pending-manager |
+| `status-items-overflow-menu` | Squall Dark | At 472×900 points, the ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. The left of the status bar is empty. | pending-manager |
+| `status-items-overflow-menu` | Squall Light | At 472×900 points, the ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. The left of the status bar is empty. | pending-manager |
 
 ## Python and data formats
 
@@ -2341,8 +2368,8 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 
 | Scene | Theme | What to check | Result |
 |---|---|---|---|
-| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
-| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
+| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. The left of the status bar is empty. | pending-manager |
+| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. The left of the status bar is empty. | pending-manager |
 | `rust-status-not-installed` | Squall Dark | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
 | `rust-status-not-installed` | Squall Light | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
 | `rust-completion` | Squall Dark | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
@@ -2355,6 +2382,11 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `rust-run-gutter` | Squall Light | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
 | `rust-tests-window` | Squall Dark | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
 | `rust-tests-window` | Squall Light | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
+
+The `rust-highlight` [dark](../target/shots/lnss-rust/rust-highlight-dark.png) and
+[light](../target/shots/lnss-rust/rust-highlight-light.png) originals were captured on 2026-12-09 at 1×, using the
+release recorded under [Folder trust](#folder-trust). Author self-check: the left of the status bar
+is empty in both themes, and the other checks in the row are visible.
 
 In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
 the passed icon on `greets_the_given_name`, and the failed icon on

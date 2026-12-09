@@ -62,7 +62,7 @@ fn items_follow_status_bar_order_and_visibility_settings() {
 fn the_cluster_ends_at_the_status_bar_content_edge(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(dir.path(), cx);
-    let path = work.write("note.txt", "first line\n");
+    let path = work.write("note.ts", "first line\n");
     work.open(&path);
     resize(&mut work, 1440.);
     let inset = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.space.step_3));
@@ -306,7 +306,7 @@ fn existing_segments_keep_their_bounds_beside_the_cluster(cx: &mut TestAppContex
 fn the_overflow_chip_opens_each_hidden_items_own_controls(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(dir.path(), cx);
-    let text = work.write("note.txt", "first line\n");
+    let text = work.write("note.ts", "first line\n");
     work.open(&text);
     let chip_only = (360..=1100).step_by(4).any(|width| {
         resize(&mut work, width as f32);

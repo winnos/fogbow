@@ -25,7 +25,7 @@ tooltips show the effective bindings.
 | `GoToSymbol` | ⌘T | Search for a workspace symbol |
 | `NextProblem` | F8 | Visit the next problem of the highest severity present |
 | `PreviousProblem` | ⇧F8 | Visit the previous problem of the highest severity present |
-| `RestartLanguageServer` | Unbound | Restart from the Command Palette (⇧⌘P) |
+| `RestartLanguageServer` | Unbound | Restart the TypeScript session from the Command Palette (⇧⌘P) when the active tab [shows the TypeScript status widget](#typescript-server-memory) |
 | `ShowContextActions` | ⌥Enter (Alt+Enter) | Show quick fixes and intentions at the caret |
 | `RefactorThis` | ⌃T (Ctrl+T) | List available refactorings at the caret |
 | `RenameSymbol` | ⇧F6 | Rename the symbol at the caret across the project |
@@ -280,11 +280,12 @@ remote error; an empty successful list says `No matching symbols` or
 open a dialog. A jump applies only while its original document, caret and
 server are still current.
 
-The server retries automatically once after most crashes. Run **Restart Language
-Server** from the Command Palette to start a fresh session and reattach open
-documents with their current, unsaved text. Restart is available once folder
-trust is decided and a session exists, including a missing or stopped server;
-it is disabled during an earlier shutdown or after quitting starts.
+The TypeScript server retries automatically once after most crashes. When the
+active tab [shows the TypeScript status widget](#typescript-server-memory), run
+**Restart Language Server** from the Command Palette to start a fresh TypeScript
+session and reattach open documents with their current, unsaved text. The command
+also requires a folder trust decision and a session, including a missing or
+stopped server. It is disabled during an earlier shutdown or after quitting starts.
 
 ## Limits
 
@@ -472,6 +473,14 @@ stops Fogbow's own background requests.
 
 ## TypeScript server memory
 
+The TypeScript status widget appears while the active tab is a JavaScript or
+TypeScript file (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`), or a
+Vue file with language features available in a trusted folder with
+`frameworks.vue.languageServer` enabled, `@vue/typescript-plugin` loaded,
+and Power Save off. On other tabs, or with no tab open, the left status-bar
+slot is empty and the TypeScript menu is unavailable. The Rust, Python and
+web status items describe their own servers.
+
 On macOS the TypeScript status widget shows the resident memory of the server
 and its wrapper. Fogbow samples their process group every five seconds while
 the server is ready. The status bar rounds readings to 10 MB below 1 GB and to
@@ -488,19 +497,22 @@ When a tsserver child exits unexpectedly under `typescript-language-server`
 its asynchronous log writer can send the queued `window/logMessage` exit line.
 
 When Fogbow detects an out-of-memory stop, it skips the automatic retry and
-the TypeScript status widget shows the limit that was in use.
-Click **Restart with N MB** to save the higher limit and
+uses the TypeScript status widget to show the limit that was in use. The notice
+follows the widget’s tab visibility and reappears when you return to a tab that
+shows the widget. Click **Restart with N MB** to save the higher limit and
 restart. Click the notice text to open the menu with **Restart with More
 Memory** and **Restart Language Server**. The latter applies the configured
 limit as usual. The Command Palette also offers **Restart TypeScript Server
-with More Memory** when a higher limit is available.
+with More Memory** from any tab when a higher limit is available. If no
+TypeScript-served tab is open, the restart stops the old session and starts
+a new one when you next open a file it can serve.
 
 The next limit is the first higher value in 3072, 4096, 6144, 8192, 12288 and
 16384 MB that fits within half the Mac’s physical memory. Auto starts from 4096
 MB on this ladder. If no higher value fits, the notice says the server is already
 at the largest limit for this Mac. A positive `FOGBOW_TSSERVER_MAX_MEMORY_MB`
-fixes the limit and hides the button. If Fogbow cannot save the new limit, the
-notice stays available and its tooltip shows the reason.
+fixes the limit and hides the button. If Fogbow cannot save the new limit, hover
+over the notice on a tab that shows the TypeScript widget to see the reason.
 
 ## Surround With
 

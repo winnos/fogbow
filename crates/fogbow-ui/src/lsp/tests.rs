@@ -656,6 +656,236 @@ fn restart_ready(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, Visua
     });
     (fixture, owner, v)
 }
+#[gpui::test]
+fn typescript_status_follows_the_active_document(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    let readme = fixture.root.join("README.md");
+    let rust = fixture.root.join("lib.rs");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    std::fs::write(&rust, "fn example() {}\n").unwrap();
+
+    owner.update(&mut v, |view, cx| {
+        #[cfg(target_os = "macos")]
+        view.seed_server_memory(Some(crate::state::server_memory::Readout {
+            text: "410 MB".into(),
+            tooltip: "TypeScript server memory".into(),
+            warning: false,
+        }));
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_some());
+    #[cfg(target_os = "macos")]
+    assert!(v.debug_bounds("status-typescript-memory").is_some());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "README is active"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(v.debug_bounds("status-typescript-memory").is_none());
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_some());
+
+    owner.update(&mut v, |view, cx| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.run_environment = Some(fixture.environment.path.clone());
+        view.open_document(rust, cx);
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "Rust is active"
+    );
+
+    owner.update(&mut v, |view, cx| {
+        for id in view.open_document_ids() {
+            view.close_document(id, cx);
+        }
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.documents.tabs.is_empty()));
+    assert!(
+        v.debug_bounds("language-server-status").is_none(),
+        "no tab is active"
+    );
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn typescript_status_stays_visible_for_an_invalid_utf8_typescript_tab(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let invalid = fixture.root.join("invalid.ts");
+    std::fs::write(&invalid, [255]).unwrap();
+    owner.update(&mut v, |view, cx| view.open_document(invalid, cx));
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let active = view.documents.active().unwrap();
+        assert_eq!(active.name(), "invalid.ts");
+        assert!(active.server_snapshot().is_none());
+    });
+    assert!(v.debug_bounds("language-server-status").is_some());
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn typescript_status_covers_every_typescript_extension_but_not_python(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let first = fixture.root.join("first.ts");
+    std::fs::write(&first, "const n = 1;\n").unwrap();
+    let large = fixture.root.join("large.js");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(20_000_001)
+        .unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(first, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    v.run_until_parked();
+    let mut cases: Vec<(std::path::PathBuf, bool)> =
+        ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py"]
+            .into_iter()
+            .map(|extension| {
+                let path = fixture.root.join(format!("source.{extension}"));
+                std::fs::write(&path, "value\n").unwrap();
+                (path, extension != "py")
+            })
+            .collect();
+    cases.push((large, true));
+    for (path, visible) in cases {
+        owner.update(&mut v, |view, cx| view.open_document(path.clone(), cx));
+        v.run_until_parked();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.documents.active().unwrap().name(), name)
+        });
+        assert_eq!(
+            v.debug_bounds("language-server-status").is_some(),
+            visible,
+            "{}",
+            path.display()
+        );
+    }
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn a_restart_key_binding_does_nothing_off_typescript_tabs(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    v.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-alt-r",
+            crate::actions::RestartLanguageServer,
+            None,
+        )])
+    });
+    let pid = owner.read_with(&v, |view, _| view.language_server_process_id().unwrap());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-alt-r");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(!view.lsp_restart_running);
+        assert_eq!(view.language_server_process_id(), Some(pid));
+    });
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-alt-r");
+    wait_owner(&owner, &mut v, |view| {
+        view.language_server_process_id()
+            .is_some_and(|new_pid| new_pid != pid)
+            && !view.lsp_restart_running
+    });
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn palette_restart_requires_a_typescript_served_tab(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    let (fixture, owner, mut v) = restart_ready(cx);
+    let readme = fixture.root.join("README.md");
+    let rust = fixture.root.join("lib.rs");
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    std::fs::write(&rust, "fn example() {}\n").unwrap();
+    let pid = owner.read_with(&v, |view, _| view.language_server_process_id().unwrap());
+    owner.update(&mut v, |view, _| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.run_environment = Some(fixture.environment.path.clone());
+    });
+
+    // A Rust tab also enables the separate web restart, which matches the same query.
+    for (path, expected) in [
+        (readme, None),
+        (rust, Some(ActionId::RestartWebLanguageServers)),
+    ] {
+        owner.update(&mut v, |view, cx| view.open_document(path, cx));
+        v.run_until_parked();
+        owner.read_with(&v, |view, _| {
+            assert!(view.action_context().server_restartable)
+        });
+
+        v.simulate_keystrokes("shift-cmd-p");
+        v.simulate_input("Restart Language Server");
+        owner.read_with(&v, |view, _| {
+            let popup = view.popup.as_ref().unwrap();
+            let state = &popup.state;
+            let restart = state
+                .filtered
+                .iter()
+                .map(|row| &state.items[row.index])
+                .find(|item| item.text == "Restart Language Server")
+                .expect("the palette lists Restart Language Server");
+            assert!(!restart.enabled, "restart must be disabled on this tab");
+            let selected = state
+                .selected
+                .map(|row| popup.actions[state.filtered[row].index]);
+            assert_eq!(selected, expected);
+        });
+        v.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            owner.read_with(cx, |view, _| {
+                assert_eq!(view.popup_action, expected);
+                assert_eq!(view.popup.is_some(), expected.is_none());
+            });
+        });
+        v.run_until_parked();
+        v.update(|window, cx| window.simulate_next_frame(cx));
+        v.run_until_parked();
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.language_server_process_id(), Some(pid));
+        });
+        if expected.is_none() {
+            v.simulate_keystrokes("escape");
+            v.run_until_parked();
+        }
+    }
+
+    restart(&owner, &mut v);
+    wait_owner(&owner, &mut v, |view| {
+        view.language_server_process_id()
+            .is_some_and(|new_pid| new_pid != pid)
+            && !view.lsp_restart_running
+    });
+    shutdown(&owner, &mut v);
+}
+
 fn restart(owner: &Entity<Foundation>, v: &mut VisualTestContext) {
     owner.update(v, |view, cx| assert!(view.restart_language_server(cx)));
 }

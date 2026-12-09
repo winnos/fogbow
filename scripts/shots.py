@@ -114,9 +114,10 @@ def prepare_rust_run_gutter(project, bin_dir):
 def scene_capture_size(scene):
     if scene == 'settings-debugger-small':
         return (640, 320)
-    if scene in ('header-narrow', 'header-overflow-menu',
-                 'status-items-narrow', 'status-items-overflow-menu'):
+    if scene in ('header-narrow', 'header-overflow-menu'):
         return (640, 900)
+    if scene in ('status-items-narrow', 'status-items-overflow-menu'):
+        return (472, 900)
     return (1440, 900)
 
 

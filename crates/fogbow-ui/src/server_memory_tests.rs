@@ -93,6 +93,8 @@ fn the_readout_follows_the_server_and_hides_when_it_stops(cx: &mut TestAppContex
 
     let fixture = tempfile::tempdir().unwrap();
     let mut work = crate::refactor_test_support::Workbench::new(fixture.path(), cx);
+    let path = work.write("memory.ts", "export const value = 1;\n");
+    work.open(&path);
     assert!(work.bounds("status-typescript-memory").is_none());
     let events = memory_events(&[352]);
     work.update(|view, _, cx| {
@@ -171,6 +173,8 @@ fn a_frozen_view_ignores_samples_and_shows_only_a_seeded_value(cx: &mut TestAppC
 
     let fixture = tempfile::tempdir().unwrap();
     let mut work = crate::refactor_test_support::Workbench::new(fixture.path(), cx);
+    let path = work.write("memory.ts", "export const value = 1;\n");
+    work.open(&path);
     let mut events = memory_events(&[352, 371]);
     let second_sample = events.remove(
         events
@@ -280,19 +284,117 @@ fn the_widget_menu_offers_restart(cx: &mut TestAppContext) {
     shutdown(&owner, &mut v);
 }
 
+#[gpui::test]
+fn the_widget_menu_stays_closed_off_typescript_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(v.debug_bounds("language-server-status").is_some());
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.menu.is_none()));
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_some());
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn the_open_widget_menu_closes_when_a_non_typescript_tab_becomes_active(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    v.dispatch_action(crate::actions::TypeScriptServerMenu);
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_some());
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    v.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-panel-0").is_none());
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn the_widget_tooltip_disappears_when_a_non_typescript_tab_becomes_active(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let typescript = fixture.root.join("memory.ts");
+    let readme = fixture.root.join("README.md");
+    std::fs::write(&typescript, "export const value = 1;\n").unwrap();
+    std::fs::write(&readme, "# Readme\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.server_memory.override_mb = None;
+        view.tooltips = crate::tooltip::TooltipHost::new(0.);
+        view.open_document(typescript, cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    owner.update(&mut v, |view, cx| {
+        let settings = settings::load(
+            &view.settings,
+            Some(r#"{"typescript.tsserver.maxMemory":6144}"#),
+        );
+        view.apply_settings(settings, cx);
+    });
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    let widget = v.debug_bounds("language-server-status").unwrap();
+    v.simulate_mouse_move(widget.center(), None, gpui::Modifiers::default());
+    v.run_until_parked();
+    assert!(v.debug_bounds("tooltip-panel").is_some());
+
+    owner.update(&mut v, |view, cx| view.open_document(readme, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("language-server-status").is_none());
+    assert!(v.debug_bounds("tooltip-panel").is_none());
+    shutdown(&owner, &mut v);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext) {
     use crate::state::lsp::{Event, tests::memory_events};
     use fogbow_lsp::lifecycle::State;
 
-    let fixture = tempfile::tempdir().unwrap();
-    let trust = tempfile::tempdir().unwrap();
-    let mut work = crate::refactor_test_support::Workbench::new(fixture.path(), cx);
-    work.update(|view, _, cx| view.begin_folder_trust(trust.path().to_owned(), cx));
-    work.settle();
-    work.update(|view, _, cx| view.answer_folder_trust(true, cx));
-    work.settle();
+    let (fixture, owner, mut v) = crate::input::tests::setup(cx, b"export const value = 1;\n");
+    owner.update(&mut v, |view, _| {
+        let mut trust = crate::state::trust::FolderTrust::load(
+            fixture.path().into(),
+            fixture.path().join("trust"),
+        );
+        trust.dont_trust();
+        view.folder_trust = Some(trust);
+    });
 
     let [ready, memory, version]: [_; 3] = memory_events(&[352])
         .try_into()
@@ -307,7 +409,7 @@ fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext)
     ));
     assert!(matches!(memory, Event::Memory { .. }));
     assert!(matches!(version, Event::TypeScriptVersion { .. }));
-    work.update(|view, _, cx| {
+    owner.update(&mut v, |view, cx| {
         view.server_memory.frozen = Some(false);
         let epoch = view.lsp_epoch;
         view.receive_language_event(epoch, ready, cx);
@@ -318,9 +420,9 @@ fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext)
         assert!(view.language_server_settled());
         assert_eq!(view.lsp_status.typescript.as_ref().unwrap().0, "5.9.3");
     });
-    work.settle();
-    assert!(work.bounds("status-typescript-version").is_some());
-    assert!(work.bounds("status-ready-dot").is_some());
+    v.run_until_parked();
+    assert!(v.debug_bounds("status-typescript-version").is_some());
+    assert!(v.debug_bounds("status-ready-dot").is_some());
 }
 
 const INITIAL_SETTINGS: &str = "{\n  // Preserve this comment\n  \"editor.fontSize\": 14,\n  \"typescript.tsserver.maxMemory\": 4096,\n}\n";
@@ -400,6 +502,82 @@ fn click_status(v: &mut gpui::VisualTestContext, selector: &'static str) {
     v.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::default());
     v.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::default());
     v.run_until_parked();
+}
+
+#[gpui::test]
+fn typescript_status_hides_the_out_of_memory_notice_off_typescript_tabs(cx: &mut TestAppContext) {
+    let fixture = oom_fixture();
+    let (owner, mut v) = ready_for_oom(cx, &fixture);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    abort_heap(&fixture, &owner, &mut v);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(fixture.temp.path().join("settings.json"), cx);
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.out_of_memory_message().is_some())
+    });
+    assert!(v.debug_bounds("typescript-out-of-memory").is_none());
+    assert!(v.debug_bounds("restart-server-with-more-memory").is_none());
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("typescript-out-of-memory").is_some());
+    assert!(v.debug_bounds("restart-server-with-more-memory").is_some());
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn typescript_status_shows_a_failed_memory_write_on_return_to_typescript(cx: &mut TestAppContext) {
+    use crate::{state::tooltip::Content, tooltip::TooltipHost};
+
+    let fixture = oom_fixture();
+    let (owner, mut v) = ready_for_oom(cx, &fixture);
+    let typescript = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    abort_heap(&fixture, &owner, &mut v);
+    let pids = fixture.pids();
+    assert_eq!(pids.len(), 1);
+    let pid = owner.update(&mut v, |view, cx| {
+        view.tooltips = TooltipHost::new(0.);
+        view.open_document(fixture.temp.path().join("settings.json"), cx);
+        view.language_server_process_id()
+    });
+    v.run_until_parked();
+    v.simulate_input("// unsaved\n");
+    owner.read_with(&v, |view, _| {
+        let active = view.documents.active().unwrap();
+        assert_eq!(active.name(), "settings.json");
+        assert!(active.dirty);
+    });
+    v.dispatch_action(crate::actions::RestartServerWithMoreMemory);
+    v.run_until_parked();
+    let error = owner.read_with(&v, |view, _| {
+        let error = view.out_of_memory_tooltip().expect("settings write error");
+        assert!(error.contains("Save settings.json first"));
+        assert_eq!(view.language_server_process_id(), pid);
+        assert!(!view.lsp_restart_running);
+        assert!(!view.tooltips.has_target("typescript-memory-notice"));
+        error.to_owned()
+    });
+    assert_eq!(fixture.pids(), pids);
+
+    v.update(|window, cx| {
+        owner.update(cx, |view, cx| view.switch_document(typescript, window, cx));
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.tooltips.content_for("typescript-memory-notice"),
+            Some(Content::Text(error)),
+        );
+    });
+    let notice = v.debug_bounds("typescript-out-of-memory").unwrap();
+    v.simulate_mouse_move(notice.center(), None, gpui::Modifiers::default());
+    v.run_until_parked();
+    assert!(v.debug_bounds("tooltip-panel").is_some());
+    shutdown(&owner, &mut v);
 }
 
 #[gpui::test]
@@ -614,7 +792,7 @@ fn a_memory_write_reloads_an_open_settings_tab(cx: &mut TestAppContext) {
         view.open_document(fixture.temp.path().join("settings.json"), cx)
     });
     v.run_until_parked();
-    click_status(&mut v, "restart-server-with-more-memory");
+    v.dispatch_action(crate::actions::RestartServerWithMoreMemory);
     wait_owner(&owner, &mut v, |view| view.language_server_ready());
     owner.read_with(&v, |view, _| {
         let doc = view.documents.active().unwrap();

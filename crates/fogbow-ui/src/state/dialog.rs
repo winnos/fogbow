@@ -64,7 +64,7 @@ impl Dialog {
             glyph: "icons/shield-check.svg",
             title: "Trust this folder?".into(),
             path: Some(path),
-            body: "If you trust it, Fogbow may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself. Trusting it also lets Git run this repository's hooks and configuration when you use Git features.\n\nIf you don't trust it, Fogbow uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
+            body: "Trusting this folder lets Fogbow run project tools, including language servers, linters, formatters, scripts, and tests. These tools can execute project code. Git can also use the repository’s configuration and run its hooks when you use Git features.\n\nOnly trust folders whose code you would run yourself. Without trust you can keep editing, and some language tools installed outside this folder can still run.".into(),
             buttons: vec![
                 Button { choice: Choice::DontTrust, title: "Don't Trust", primary: false },
                 Button { choice: Choice::Trust, title: "Trust", primary: true },
@@ -535,8 +535,38 @@ mod tests {
     fn the_trust_body_mentions_git_hooks() {
         let dialog = Dialog::trust("/project".into());
         assert!(dialog.body.split("\n\n").next().unwrap().contains(
-            "Trusting it also lets Git run this repository's hooks and configuration when you use Git features."
+            "Git can also use the repository’s configuration and run its hooks when you use Git features."
         ));
+    }
+
+    #[test]
+    fn the_trust_body_does_not_name_typescript() {
+        let dialog = Dialog::trust("/project".into());
+        assert!(!dialog.body.contains("TypeScript"));
+    }
+
+    #[test]
+    fn the_trust_body_is_the_two_approved_language_neutral_paragraphs() {
+        let dialog = Dialog::trust("/project".into());
+        assert_eq!(dialog.title, "Trust this folder?");
+        assert_eq!(
+            dialog.body.split("\n\n").collect::<Vec<_>>(),
+            [
+                "Trusting this folder lets Fogbow run project tools, including language servers, linters, formatters, scripts, and tests. These tools can execute project code. Git can also use the repository’s configuration and run its hooks when you use Git features.",
+                "Only trust folders whose code you would run yourself. Without trust you can keep editing, and some language tools installed outside this folder can still run.",
+            ]
+        );
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .map(|button| (button.choice, button.title, button.primary))
+                .collect::<Vec<_>>(),
+            [
+                (Choice::DontTrust, "Don't Trust", false),
+                (Choice::Trust, "Trust", true),
+            ]
+        );
     }
 
     #[test]

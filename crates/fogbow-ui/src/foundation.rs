@@ -1949,6 +1949,7 @@ impl Foundation {
                 && self.menu.is_none()
                 && self.line_input.is_some(),
             has_active_tab: self.documents.active.is_some(),
+            typescript_serves_active_document: self.typescript_serves_active_document(),
             read_only: trash_locked
                 || self
                     .documents

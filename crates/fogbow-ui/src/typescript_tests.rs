@@ -358,6 +358,35 @@ fn fixing_an_invalid_tsdk_restarts_the_server(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_tsdk_change_restarts_the_server_while_a_non_typescript_tab_is_active(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    install_tsdk(&fixture.root, "5.9.3");
+    let missing = fixture.temp.path().join("missing");
+    let readme = fixture.root.join("README.md");
+    fs::write(&readme, "# Readme\n").unwrap();
+    with_server(cx, &fixture, |owner, visual| {
+        wait(owner, visual, Foundation::language_server_ready);
+        let old = owner.read_with(visual, |view, _| view.language_server_process_id().unwrap());
+        owner.update(visual, |view, cx| view.open_document(readme, cx));
+        visual.run_until_parked();
+        owner.update(visual, |view, cx| {
+            assert!(!view.typescript_serves_active_document());
+            apply_tsdk(view, missing.to_str().unwrap(), cx);
+            assert!(view.lsp_restart_running);
+            apply_tsdk(view, PROJECT_TSDK, cx);
+            assert!(view.lsp_tsdk_restart_pending);
+        });
+        wait(owner, visual, |view| {
+            view.language_server_process_id()
+                .is_some_and(|pid| pid != old)
+                && !view.lsp_restart_running
+                && !view.lsp_tsdk_restart_pending
+        });
+        assert_eq!(fixture.pids().len(), 2);
+    });
+}
+
+#[gpui::test]
 fn a_missing_relative_tsdk_keeps_the_server_running_with_a_warning(cx: &mut TestAppContext) {
     let fixture = Fixture::new(false);
     with_server(cx, &fixture, |owner, visual| {

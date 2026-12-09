@@ -13,6 +13,7 @@ use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, time::Instan
 pub struct TooltipHost {
     anchors: Rc<RefCell<BTreeMap<String, Target>>>,
     state: TooltipState,
+    hovered_target: Option<String>,
     started: Instant,
     delay_ms: u64,
 }
@@ -21,6 +22,7 @@ impl TooltipHost {
         Self {
             anchors: Rc::default(),
             state: TooltipState::default(),
+            hovered_target: None,
             started: Instant::now(),
             delay_ms: delay_ms as u64,
         }
@@ -166,7 +168,19 @@ impl TooltipHost {
     }
     pub fn hover(&mut self, id: Option<&str>) -> bool {
         let target = id.and_then(|id| self.anchors.borrow().get(id).cloned());
+        if self.hovered_target.as_deref() != target.as_ref().map(|target| target.id.as_str()) {
+            self.hovered_target = target.as_ref().map(|target| target.id.clone());
+        }
         self.state.hover(target, self.now())
+    }
+    pub(crate) fn clear_targets(&mut self, ids: &[&str]) {
+        if self
+            .hovered_target
+            .as_deref()
+            .is_some_and(|id| ids.contains(&id))
+        {
+            self.hover(None);
+        }
     }
     pub fn tick(&mut self) {
         self.state.tick(self.now(), self.delay_ms);

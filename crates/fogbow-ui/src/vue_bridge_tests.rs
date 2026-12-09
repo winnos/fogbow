@@ -354,6 +354,66 @@ fn a_vue_file_alone_starts_the_typescript_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn typescript_status_for_vue_requires_a_trusted_folder(cx: &mut TestAppContext) {
+    for trusted in [true, false] {
+        let work = workbench(cx, trusted, true);
+        let id = work.open(APP, cx);
+        if trusted {
+            ready(&work, id, cx);
+        }
+        let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+        visual.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("language-server-status").is_some(),
+            trusted,
+            "Vue status visibility with trusted={trusted}",
+        );
+    }
+    cx.quit();
+}
+
+#[gpui::test]
+fn typescript_status_for_vue_requires_the_vue_server_and_no_power_save(cx: &mut TestAppContext) {
+    let work = workbench(cx, true, true);
+    let id = work.open(APP, cx);
+    ready(&work, id, cx);
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    let mut visible = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.debug_bounds("language-server-status").is_some()
+    };
+    assert!(
+        visible(&mut visual),
+        "trusted Vue tab with the Vue server on"
+    );
+
+    work.owner
+        .update(&mut visual, |view, cx| view.set_power_save(true, cx));
+    assert!(!visible(&mut visual), "Power Save is on");
+    work.owner
+        .update(&mut visual, |view, cx| view.set_power_save(false, cx));
+    assert!(visible(&mut visual), "Power Save is off again");
+
+    work.owner.update(&mut visual, |view, cx| {
+        view.write_setting(
+            |source| {
+                crate::state::settings_write::edit_framework_server(
+                    source,
+                    "frameworks.vue.languageServer",
+                    false,
+                )
+            },
+            crate::typescript::SettingWrite::FrameworkLanguageServer,
+            cx,
+        )
+        .unwrap();
+        assert!(!view.settings.vue_language_server);
+    });
+    assert!(!visible(&mut visual), "the Vue server is off");
+    cx.quit();
+}
+
+#[gpui::test]
 fn a_vue_document_is_a_typescript_guest_with_language_id_vue(cx: &mut TestAppContext) {
     let work = workbench(cx, true, true);
     let id = work.open(APP, cx);
@@ -646,6 +706,54 @@ fn a_missing_vue_plugin_shows_the_feature_limitation(cx: &mut TestAppContext) {
             row.label.as_deref() == Some("Completion and diagnostics in .vue files need `@vue/typescript-plugin`")
         }));
     });
+    cx.quit();
+}
+
+#[gpui::test]
+fn typescript_status_and_palette_restart_require_the_vue_plugin(cx: &mut TestAppContext) {
+    let work = workbench(cx, true, true);
+    fs::remove_file(
+        work.fixture
+            .root
+            .join("node_modules/@vue/typescript-plugin/package.json"),
+    )
+    .unwrap();
+    work.open(APP, cx);
+    work.ready(cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_ready())
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        work.owner
+            .update(cx, |view, cx| view.focus_editor(window, cx));
+    });
+    visual.run_until_parked();
+    let status_visible = visual.debug_bounds("language-server-status").is_some();
+
+    visual.dispatch_action(crate::actions::CommandPalette);
+    visual.simulate_input("Restart Language Server");
+    let restart_enabled = work.owner.read_with(&visual, |view, _| {
+        assert_eq!(view.server_trust(), Some(true));
+        assert!(view.settings.vue_language_server);
+        assert!(!view.web_lsp.vue_bridge.plugin_loaded);
+        assert!(view.action_context().server_restartable);
+        let state = &view.popup.as_ref().unwrap().state;
+        state
+            .filtered
+            .iter()
+            .map(|row| &state.items[row.index])
+            .find(|item| item.text == "Restart Language Server")
+            .expect("the palette lists Restart Language Server")
+            .enabled
+    });
+    assert_eq!(
+        (status_visible, restart_enabled),
+        (false, false),
+        "(TypeScript status visibility, palette restart enabled)"
+    );
     cx.quit();
 }
 
